@@ -191,3 +191,59 @@ func TestEncryptedHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestQueriesFromSubdirectoryAfterMerge(t *testing.T) {
+	f := newFixture(t)
+	path := "sub/shared.txt"
+	subdir := filepath.Join(f.repo.Dir(), "sub")
+	check(t, os.Mkdir(subdir, 0700))
+	f.commit("shared.txt", "root file\n", "root file")
+	base := f.commit(path, "alpha\nseparator\nomega\n", "base")
+	f.note(base, path, attribution.FileAttribution{All: "c"}, crypto.PlaintextCodec{})
+	main := f.git("branch", "--show-current")
+	f.git("checkout", "-b", "topic")
+	topic := f.commit(path, "alpha\nseparator\nomega\ntopic\n", "append on topic")
+	f.note(topic, path, attribution.FileAttribution{All: "g"}, crypto.PlaintextCodec{})
+	f.git("checkout", main)
+	local := f.commit(path, "main\nalpha\nseparator\nomega\n", "prepend on main")
+	f.note(local, path, attribution.FileAttribution{All: "h"}, crypto.PlaintextCodec{})
+	f.git("merge", "--no-ff", "--no-commit", "topic")
+	merge := f.commit(path, "main\nalpha\nseparator\nomega\ntopic\nmerge-only\n", "merge topic")
+	f.note(merge, path, attribution.FileAttribution{All: "h"}, crypto.PlaintextCodec{})
+	service := NewService(gitcli.NewRepo(subdir, f.repo.Runner()), nil, "").WithIdentityLookup(crypto.IdentityLookupOptions{})
+	t.Run("relative paths", func(t *testing.T) {
+		for _, name := range []string{"shared.txt", path} {
+			result, err := service.Blame(t.Context(), name, "", true)
+			check(t, err)
+			if result.File != path || len(result.Lines) != 6 || result.Lines[4].Commit != topic {
+				t.Fatal(result)
+			}
+		}
+		result, err := service.History(t.Context(), "shared.txt", 1, 1, topic)
+		check(t, err)
+		if result.File != path || len(result.Layers) != 1 || result.Layers[0].Commit != base {
+			t.Fatal(result)
+		}
+	})
+	t.Run("merge history", func(t *testing.T) {
+		for _, tc := range []struct {
+			start, end int
+			commits    []string
+		}{{1, 1, []string{local}}, {3, 3, []string{base}}, {5, 5, []string{topic}}, {6, 6, []string{merge}}, {1, 5, []string{base, local, topic}}} {
+			result, err := f.service.History(t.Context(), path, tc.start, tc.end, "")
+			check(t, err)
+			got := make([]string, len(result.Layers))
+			for i, layer := range result.Layers {
+				got[i] = layer.Commit
+			}
+			if len(got) > 1 && got[0] != base {
+				t.Fatal(result)
+			}
+			slices.Sort(got)
+			slices.Sort(tc.commits)
+			if !slices.Equal(got, tc.commits) {
+				t.Fatalf("range %d-%d: %+v", tc.start, tc.end, result.Layers)
+			}
+		}
+	})
+}

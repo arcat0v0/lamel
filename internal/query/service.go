@@ -124,13 +124,32 @@ func (s *Service) open(ctx context.Context, path, rev string) (*fileQuery, error
 	if err != nil {
 		return nil, err
 	}
+	repo := gitcli.NewRepo(root, s.repo.Runner())
+	path = filepath.Clean(strings.ReplaceAll(path, "\\", "/"))
 	if filepath.IsAbs(path) {
 		path, err = filepath.Rel(root, path)
 		if err != nil {
 			return nil, err
 		}
+	} else if path != "." {
+		dir, err := filepath.Abs(s.repo.Dir())
+		if err != nil {
+			return nil, err
+		}
+		candidate, err := filepath.Rel(root, filepath.Join(dir, path))
+		if err != nil {
+			return nil, err
+		}
+		if candidate != path && filepath.IsLocal(candidate) {
+			kind, _, err := repo.Runner().Run(ctx, root, nil, "--literal-pathspecs", "ls-tree", "--format=%(objecttype)", rev, "--", filepath.ToSlash(candidate))
+			if err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(string(kind)) == "blob" {
+				path = candidate
+			}
+		}
 	}
-	path = filepath.Clean(strings.ReplaceAll(path, "\\", "/"))
 	if !filepath.IsLocal(path) || path == "." {
 		return nil, fmt.Errorf("expected repository file path, got %q", path)
 	}
@@ -138,7 +157,7 @@ func (s *Service) open(ctx context.Context, path, rev string) (*fileQuery, error
 	if err != nil {
 		return nil, err
 	}
-	return &fileQuery{gitcli.NewRepo(root, s.repo.Runner()), codec, make(map[string]*attribution.NoteDoc), attribution.NormalizePath(path), rev}, nil
+	return &fileQuery{repo, codec, make(map[string]*attribution.NoteDoc), attribution.NormalizePath(path), rev}, nil
 }
 
 func (q *fileQuery) note(ctx context.Context, sha string) (*attribution.NoteDoc, error) {
