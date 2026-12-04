@@ -1,0 +1,1 @@
+{"v":1,"actors":{"a1":{"kind":"ai","agent":"antigravity","model":"gemini-4-neon-xhigh","session_id":"9574cddf-5a8e-41ac-9ccf-d76f26e21094","summary":"1 ga\n2 还是不要自动触发发版吧，你认为什么比较好\n3 可以","ts":"2026-12-04T12:10:18.5414581Z"}},"files":{"Makefile":{"spans":[{"s":1,"e":5,"a":"a1"},{"s":9,"e":9,"a":"a1"}]}}}
