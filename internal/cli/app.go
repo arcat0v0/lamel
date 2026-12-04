@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strings"
 
 	"github.com/arcat0v0/lamel/internal/config"
@@ -19,10 +20,82 @@ import (
 	"github.com/arcat0v0/lamel/internal/worktree"
 )
 
+type BuildInfo struct {
+	Version string `json:"version"`
+	Commit  string `json:"commit,omitempty"`
+	Date    string `json:"date,omitempty"`
+}
+
+func ResolveBuildInfo(version, commit, date string, bi *debug.BuildInfo) BuildInfo {
+	version = strings.TrimSpace(version)
+	commit = strings.TrimSpace(commit)
+	date = strings.TrimSpace(date)
+	if version == "" {
+		version = "dev"
+	}
+	if bi != nil {
+		if version == "dev" && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+			version = bi.Main.Version
+		}
+		var rev, vcsTime string
+		var modified bool
+		for _, setting := range bi.Settings {
+			switch setting.Key {
+			case "vcs.revision":
+				rev = setting.Value
+			case "vcs.time":
+				vcsTime = setting.Value
+			case "vcs.modified":
+				modified = setting.Value == "true"
+			}
+		}
+		if commit == "" && rev != "" {
+			commit = rev
+			if modified {
+				commit += "-dirty"
+			}
+		}
+		if date == "" && vcsTime != "" {
+			date = vcsTime
+		}
+	}
+	return BuildInfo{Version: version, Commit: commit, Date: date}
+}
+
+func shortCommit(commit string) string {
+	base, dirty := strings.CutSuffix(commit, "-dirty")
+	if len(base) > 12 {
+		base = base[:12]
+	}
+	if dirty {
+		return base + "-dirty"
+	}
+	return base
+}
+
+func (b BuildInfo) Text() string {
+	version := b.Version
+	if version == "" {
+		version = "dev"
+	}
+	var details []string
+	if b.Commit != "" {
+		details = append(details, "commit "+shortCommit(b.Commit))
+	}
+	if b.Date != "" {
+		details = append(details, "built "+b.Date)
+	}
+	if len(details) == 0 {
+		return "lamel " + version
+	}
+	return fmt.Sprintf("lamel %s (%s)", version, strings.Join(details, ", "))
+}
+
 type App struct {
-	version, workDir, homeDir, executable string
-	stdout, stderr                        io.Writer
-	stdin                                 io.Reader
+	build                        BuildInfo
+	workDir, homeDir, executable string
+	stdout, stderr               io.Writer
+	stdin                        io.Reader
 }
 
 type publicOutput struct{ dest io.Writer }
@@ -41,7 +114,15 @@ func (w publicOutput) Write(p []byte) (int, error) {
 func NewApp(version string, stdout, stderr io.Writer) *App {
 	home, _ := os.UserHomeDir()
 	bin, _ := os.Executable()
-	return &App{version: version, workDir: ".", homeDir: home, executable: bin, stdout: publicOutput{stdout}, stderr: publicOutput{stderr}}
+	return &App{build: BuildInfo{Version: version}, workDir: ".", homeDir: home, executable: bin, stdout: publicOutput{stdout}, stderr: publicOutput{stderr}}
+}
+
+func (a *App) WithBuildInfo(info BuildInfo) *App {
+	if strings.TrimSpace(info.Version) == "" {
+		info.Version = "dev"
+	}
+	a.build = info
+	return a
 }
 
 func (a *App) WithStdin(r io.Reader) *App { a.stdin = r; return a }
@@ -140,15 +221,22 @@ func (f flags) parse(args []string, count int) error {
 
 func (a *App) output(v any) error { return json.NewEncoder(a.stdout).Encode(v) }
 
+type versionPayload struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Commit  string `json:"commit,omitempty"`
+	Date    string `json:"date,omitempty"`
+}
+
 func (a *App) showVersion(_ context.Context, args []string) error {
 	f := options("version")
 	if err := f.parse(args, 0); err != nil {
 		return err
 	}
 	if *f.json {
-		return a.output(map[string]string{"name": "lamel", "version": a.version})
+		return a.output(versionPayload{Name: "lamel", Version: a.build.Version, Commit: a.build.Commit, Date: a.build.Date})
 	}
-	_, err := fmt.Fprintln(a.stdout, "lamel", a.version)
+	_, err := fmt.Fprintln(a.stdout, a.build.Text())
 	return err
 }
 

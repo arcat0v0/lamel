@@ -1,7 +1,12 @@
+VERSION ?= dev
+COMMIT ?=
+DATE ?=
+LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
+
 .PHONY: build test test-unit test-integration vet clean
 
 build:
-	go build -o bin/lamel ./cmd/lamel
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/lamel ./cmd/lamel
 
 test:
 	go test -race ./...
