@@ -140,10 +140,19 @@ func TestE2EGeneratedExtensionsExecuteInJSRuntime(t *testing.T) {
 	r.write("omp_err.go", "package old\n")
 	r.write("oc_v1.go", "package old\n")
 	r.commit("Baseline for live edits")
-	driver := filepath.Join(t.TempDir(), "driver.mjs")
+	tmp := t.TempDir()
+	driver := filepath.Join(tmp, "driver.mjs")
 	chaWrite(t, driver, extDriver, 0600)
+	stageModule := func(src, name string) string {
+		dst := filepath.Join(tmp, name)
+		chaWrite(t, dst, chaRead(t, src), 0600)
+		return dst
+	}
+	ompMod := stageModule(filepath.Join(r.home, extOmpPath), "omp.mjs")
+	piMod := stageModule(filepath.Join(r.home, extPiPath), "pi.mjs")
+	ocMod := stageModule(filepath.Join(r.home, extOpenCodePath), "opencode.mjs")
 	t.Logf("using %s %s", filepath.Base(runtime), strings.TrimSpace(r.ok("", runtime, "--version").stdout))
-	r.ok("", runtime, driver, filepath.Join(r.home, extOmpPath), filepath.Join(r.home, extPiPath), filepath.Join(r.home, extOpenCodePath))
+	r.ok("", runtime, driver, ompMod, piMod, ocMod)
 	r.git("add", ".")
 	r.git("commit", "-m", "live extension e2e")
 	r.blame("omp_err.go", chaOwner{kind: "unknown"})

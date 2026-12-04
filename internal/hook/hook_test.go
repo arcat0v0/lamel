@@ -31,6 +31,21 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func samePath(t *testing.T, a, b string) bool {
+	t.Helper()
+	if strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) {
+		return true
+	}
+	if fa, err := os.Stat(a); err == nil {
+		if fb, err := os.Stat(b); err == nil {
+			return os.SameFile(fa, fb)
+		}
+	}
+	ra, ea := filepath.EvalSymlinks(a)
+	rb, eb := filepath.EvalSymlinks(b)
+	return ea == nil && eb == nil && strings.EqualFold(ra, rb)
+}
+
 func check(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -85,7 +100,7 @@ func TestHookLifecycle(t *testing.T) {
 	git(t, dir, "worktree", "add", "--detach", linked)
 	linkedDir, err := NewManager(gitcli.NewRepo(linked, nil), nil, nil, nil, nil).HooksDir(ctx)
 	check(t, err)
-	if !strings.EqualFold(linkedDir, filepath.Join(dir, ".git", "hooks")) {
+	if !samePath(t, linkedDir, filepath.Join(dir, ".git", "hooks")) {
 		t.Fatal(linkedDir)
 	}
 	check(t, config.NewStore(repo).SetEnabled(ctx, true))
@@ -184,7 +199,7 @@ func TestChaining(t *testing.T) {
 		check(t, os.WriteFile(path, []byte("#!/bin/sh\n"+tc.script), 0755))
 		results, err := m.Install(t.Context(), fallback)
 		check(t, err)
-		if results[2].Action != "chained" || results[2].Path != path {
+		if results[2].Action != "chained" || !samePath(t, results[2].Path, path) {
 			t.Fatal(results)
 		}
 		results, err = m.Install(t.Context(), fallback)

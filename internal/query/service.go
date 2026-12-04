@@ -3,7 +3,9 @@ package query
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -113,6 +115,37 @@ type fileQuery struct {
 	path, rev string
 }
 
+func canonicalPath(p string) string {
+	return resolveCanonical(filepath.Clean(p), 0)
+}
+
+func resolveCanonical(p string, depth int) string {
+	if depth > 64 {
+		return p
+	}
+	parent := filepath.Dir(p)
+	if runtime.GOOS == "windows" && parent != p {
+		resolvedParent := resolveCanonical(parent, depth)
+		joined := filepath.Join(resolvedParent, filepath.Base(p))
+		if info, err := os.Lstat(joined); err == nil && info.Mode()&(os.ModeIrregular|os.ModeSymlink) != 0 {
+			if target, err := os.Readlink(joined); err == nil {
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(resolvedParent, target)
+				}
+				return resolveCanonical(filepath.Clean(target), depth+1)
+			}
+		}
+		p = joined
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return resolved
+	}
+	if parent == p {
+		return p
+	}
+	return filepath.Join(resolveCanonical(parent, depth), filepath.Base(p))
+}
+
 func (s *Service) open(ctx context.Context, path, rev string) (*fileQuery, error) {
 	if rev == "" {
 		rev = "HEAD"
@@ -124,10 +157,11 @@ func (s *Service) open(ctx context.Context, path, rev string) (*fileQuery, error
 	if err != nil {
 		return nil, err
 	}
+	root = canonicalPath(root)
 	repo := gitcli.NewRepo(root, s.repo.Runner())
 	path = filepath.Clean(strings.ReplaceAll(path, "\\", "/"))
 	if filepath.IsAbs(path) {
-		path, err = filepath.Rel(root, path)
+		path, err = filepath.Rel(root, canonicalPath(path))
 		if err != nil {
 			return nil, err
 		}
@@ -136,6 +170,7 @@ func (s *Service) open(ctx context.Context, path, rev string) (*fileQuery, error
 		if err != nil {
 			return nil, err
 		}
+		dir = canonicalPath(dir)
 		candidate, err := filepath.Rel(root, filepath.Join(dir, path))
 		if err != nil {
 			return nil, err

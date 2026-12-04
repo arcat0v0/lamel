@@ -3,7 +3,9 @@ package query
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -223,6 +225,30 @@ func TestQueriesFromSubdirectoryAfterMerge(t *testing.T) {
 		check(t, err)
 		if result.File != path || len(result.Layers) != 1 || result.Layers[0].Commit != base {
 			t.Fatal(result)
+		}
+	})
+	t.Run("aliased root paths", func(t *testing.T) {
+		aliasRoot := filepath.Join(t.TempDir(), "repo-alias")
+		if err := os.Symlink(f.repo.Dir(), aliasRoot); err != nil {
+			if runtime.GOOS != "windows" {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path $env:LAMEL_ALIAS -Target $env:LAMEL_TARGET")
+			cmd.Env = append(os.Environ(), "LAMEL_ALIAS="+aliasRoot, "LAMEL_TARGET="+f.repo.Dir())
+			if out, jErr := cmd.CombinedOutput(); jErr != nil {
+				t.Fatalf("create junction: %v %s", jErr, out)
+			}
+		}
+		aliasedSub := NewService(gitcli.NewRepo(filepath.Join(aliasRoot, "sub"), f.repo.Runner()), nil, "").WithIdentityLookup(crypto.IdentityLookupOptions{})
+		gotSub, err := aliasedSub.Blame(t.Context(), "shared.txt", "", true)
+		check(t, err)
+		if gotSub.File != path || len(gotSub.Lines) != 6 || gotSub.Lines[4].Commit != topic {
+			t.Fatalf("aliased subdir blame: %+v", gotSub)
+		}
+		gotAbs, err := f.service.Blame(t.Context(), filepath.Join(aliasRoot, "sub", "shared.txt"), "", true)
+		check(t, err)
+		if gotAbs.File != path || len(gotAbs.Lines) != 6 || gotAbs.Lines[4].Commit != topic {
+			t.Fatalf("aliased abs blame: %+v", gotAbs)
 		}
 	})
 	t.Run("merge history", func(t *testing.T) {
