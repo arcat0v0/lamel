@@ -88,16 +88,19 @@ func parseCodex(in ParseInput) (*CheckpointEvent, error) {
 	inputPath := first(p.Input.FilePath, p.Input.Path, p.FilePath, p.Path)
 	e.addFile(inputPath, p.Input.textEdits())
 	for _, patch := range []string{p.Input.Input, p.Input.Patch} {
-		for line := range strings.Lines(patch) {
-			for _, prefix := range []string{"*** Update File: ", "*** Add File: ", "*** Move to: "} {
-				if path, ok := strings.CutPrefix(line, prefix); ok {
-					e.addFile(strings.TrimRight(path, "\r\n"), nil)
-					break
-				}
+		e.addPatch(patch)
+	}
+	return e, nil
+}
+func (e *CheckpointEvent) addPatch(patch string) {
+	for line := range strings.Lines(patch) {
+		for _, prefix := range []string{"*** Update File: ", "*** Add File: ", "*** Move to: "} {
+			if path, ok := strings.CutPrefix(line, prefix); ok {
+				e.addFile(strings.TrimRight(path, "\r\n"), nil)
+				break
 			}
 		}
 	}
-	return e, nil
 }
 func parseCursor(in ParseInput) (*CheckpointEvent, error) {
 	var p struct {

@@ -217,7 +217,7 @@ Stored as a single commit/blob tree on `refs/notes/lamel-config` (never checked 
 
 ## 7. Agent Adapter Contracts (V1)
 
-All adapters translate agent-specific payloads into one canonical `CheckpointEvent` and write **only** protocol-compliant output to `stdout` (diagnostics always go to `stderr`).
+All nine adapters (eight hookable agents and `generic`) translate agent-specific payloads into one canonical `CheckpointEvent` and write **only** protocol-compliant output to `stdout` (diagnostics always go to `stderr`).
 
 | Adapter | User Global Config | Hook Event | Stdin / Arg Format | Stdout Contract | Model Resolution |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -226,6 +226,9 @@ All adapters translate agent-specific payloads into one canonical `CheckpointEve
 | `cursor` | `~/.cursor/hooks.json` | `afterFileEdit` | snake_case JSON stdin (`file_path`, `edits[]`, `workspace_roots`) | empty / `{}` | `payload.model` → env/config fallback |
 | `gemini-cli` | `~/.gemini/settings.json` | `AfterTool` (`write_file\|replace`) | snake_case JSON stdin (`session_id`, `transcript_path`, `tool_input.file_path`) | **strict `{}`** | `payload.model` → `transcript_path` → `GEMINI_MODEL` |
 | `antigravity` | `~/.gemini/config/hooks.json` | `PreToolUse`, `PostToolUse` (`write_file\|edit_file`) | camelCase JSON stdin (`conversationId`, `modelName`, `toolCall.args.Path`) | `{"decision":"allow"}` (Pre) / **strict `{}`** (Post) | `payload.modelName` |
+| `omp` | `~/.omp/agent/extensions/lamel.ts` | `tool_call`, `tool_result` | JSON stdin with tool input, session and model | `{}` | payload → `~/.omp/agent/config.yml` → `OMP_MODEL` |
+| `pi` | `~/.pi/agent/extensions/lamel.ts` | `tool_call`, `tool_result` | JSON stdin with tool input, session and model | `{}` | payload → `~/.pi/agent/settings.json` → `PI_MODEL` |
+| `opencode` | `~/.config/opencode/plugins/lamel.js` | `tool.execute.before`, `tool.execute.after` | JSON stdin with tool args, metadata and session model | `{}` | payload → `~/.config/opencode/opencode.json` → `OPENCODE_MODEL` |
 | `generic` | N/A | Manual / Custom Agent CLI | flags (`--agent`, `--model`, `--file`, `--kind`) or stdin JSON | empty / `--json` | required `--model` when `kind=ai` |
 
 ---

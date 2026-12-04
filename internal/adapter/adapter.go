@@ -107,7 +107,7 @@ type Registry struct{ adapters map[string]Adapter }
 
 func NewRegistry() *Registry {
 	r := &Registry{make(map[string]Adapter)}
-	for _, p := range []protocol{{"claude-code", parseClaude}, {"codex-cli", parseCodex}, {"cursor", parseCursor}, {"gemini-cli", parseGemini}, {"antigravity", parseAntigravity}, {"generic", parseGeneric}} {
+	for _, p := range []protocol{{"claude-code", parseClaude}, {"codex-cli", parseCodex}, {"cursor", parseCursor}, {"gemini-cli", parseGemini}, {"antigravity", parseAntigravity}, {"generic", parseGeneric}, extensionProtocol("omp"), extensionProtocol("pi"), extensionProtocol("opencode")} {
 		r.adapters[p.name] = p
 	}
 	return r

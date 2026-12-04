@@ -4,14 +4,16 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 func TestInstallHooks(t *testing.T) {
-	agents := []string{"claude-code", "codex-cli", "cursor", "gemini-cli", "antigravity"}
+	agents := []string{"claude-code", "codex-cli", "cursor", "gemini-cli", "antigravity", "omp", "pi", "opencode"}
 	if !slices.Equal(HookableAgents(), agents) {
 		t.Fatal(HookableAgents())
 	}
@@ -109,12 +111,16 @@ func TestInstallHooks(t *testing.T) {
 	}
 	home := t.TempDir()
 	changes, err := InstallHooks(SetupOptions{HomeDir: home})
-	if err != nil || len(changes) != 5 {
+	if err != nil || len(changes) != 8 {
 		t.Fatal(changes, err)
 	}
 	for _, c := range changes {
 		data, err := os.ReadFile(c.ConfigPath)
-		if err != nil || c.Action != "create" || !strings.Contains(string(data), "lamel record --adapter "+c.Agent) {
+		needle := "lamel record --adapter " + c.Agent
+		if filepath.Ext(c.ConfigPath) != ".json" {
+			needle = "const adapter = " + strconv.Quote(c.Agent)
+		}
+		if err != nil || c.Action != "create" || !strings.Contains(string(data), needle) {
 			t.Fatal(c, err)
 		}
 	}
@@ -139,5 +145,118 @@ func TestInstallFailuresPreserveConfiguration(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".cursor")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
+	}
+}
+
+func TestManagedExtensions(t *testing.T) {
+	for _, c := range []struct{ name, path string }{
+		{"pi", ".pi/agent/extensions/lamel.ts"}, {"omp", ".omp/agent/extensions/lamel.ts"}, {"opencode", ".config/opencode/plugins/lamel.js"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, c.path)
+			opts := SetupOptions{HomeDir: home, Agents: []string{c.name}, DryRun: true, LamelBin: `C:\with spaces\lamel.exe`}
+			install := func(want string) SetupChange {
+				t.Helper()
+				changes, err := InstallHooks(opts)
+				if err != nil || len(changes) != 1 || changes[0].Action != want || changes[0].ConfigPath != path {
+					t.Fatalf("%+v %v", changes, err)
+				}
+				return changes[0]
+			}
+			preview := install("create").Preview
+			if !strings.Contains(preview, strconv.Quote(opts.LamelBin)) || !strings.Contains(preview, `const LAMEL_MANAGED_EXTENSION = "lamel-managed-v1";`) {
+				t.Fatal(preview)
+			}
+			if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+				t.Fatal(entries, err)
+			}
+			opts.DryRun = false
+			install("create")
+			install("unchanged")
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != preview {
+				t.Fatal(err)
+			}
+			opts.LamelBin = "changed"
+			opts.DryRun = true
+			updated := install("update").Preview
+			data, err = os.ReadFile(path)
+			if err != nil || string(data) != preview {
+				t.Fatal(err)
+			}
+			opts.DryRun = false
+			install("update")
+			opts.DryRun = true
+			if install("unchanged").Preview != updated {
+				t.Fatal("update differs")
+			}
+			fixture(t, path, "custom")
+			for _, dry := range []bool{true, false} {
+				opts.DryRun = dry
+				_, err := InstallHooks(opts)
+				if err == nil || !strings.Contains(err.Error(), "existing unmanaged extension/plugin file") {
+					t.Fatal(err)
+				}
+			}
+			data, err = os.ReadFile(path)
+			if err != nil || string(data) != "custom" {
+				t.Fatal(err)
+			}
+			runExtension(t, c.name, preview)
+		})
+	}
+}
+func runExtension(t *testing.T, name, script string) {
+	t.Helper()
+	home := t.TempDir()
+	fixture(t, filepath.Join(home, "plugin.mjs"), script)
+	fixture(t, filepath.Join(home, "check.mjs"), `import assert from "node:assert/strict";
+import child from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const agent = process.argv[2];
+const calls = [];
+child.spawnSync = (bin,args,opts) => {
+ calls.push({bin,args,opts,data:JSON.parse(opts.input)});
+ throw Error("recorder unavailable");
+};
+syncBuiltinESMExports();
+process.env.LAMEL_BIN = "override bin";
+const plugin = await import("./plugin.mjs");
+if (agent === "opencode") {
+ assert.equal(plugin.default.server,plugin.LamelOpenCodePlugin);
+ const hooks = await plugin.default.server(null);
+ await hooks.event({event:{type:"message.updated",properties:{info:{sessionID:"s",providerID:"a",modelID:"b"}}}});
+ const input={sessionID:"s",callID:"id",tool:"edit"};
+ await hooks["tool.execute.before"](input,{args:{path:"file"}});
+ await hooks["chat.params"]({sessionID:"s",model:{providerID:"p",id:"m"}},{});
+ await hooks["tool.execute.after"](input,{metadata:{filePath:"other"}});
+ assert.equal(calls[1].data.metadata.filePath,"other");
+ await hooks["tool.execute.after"](input,{result:{success:false}});
+} else {
+ const hooks={};
+ plugin.default({on:(name,cb)=>hooks[name]=cb});
+ const ctx={sessionManager:{getSessionId:()=>"s"},model:{provider:"a",id:"b"}};
+ await hooks.tool_call({toolCallId:"id",toolName:"edit",input:{path:"file"}},ctx);
+ ctx.model={provider:"p",id:"m"};
+ await hooks.tool_result({toolCallId:"id"},ctx);
+ await hooks.tool_result({toolCallId:"id",isError:true},ctx);
+}
+assert.equal(calls.length,2);
+for (const [i,{bin,args,opts,data}] of calls.entries()){
+ assert.equal(bin,"override bin");
+ assert.deepEqual(args,["record","--adapter",agent,"--phase",i?"post":"pre"]);
+ assert.equal(opts.timeout,5000);
+ assert.deepEqual(opts.stdio,["pipe","ignore","ignore"]);
+ assert.equal(data.session_id,"s");
+ assert.equal(data.model,i?"p/m":"a/b");
+ assert.equal(data.tool_input.path,"file");
+ assert.equal(data.tool_name,"edit");
+ assert.equal(data.cwd,process.cwd());
+}`)
+	cmd := exec.Command("node", "check.mjs", name)
+	cmd.Dir = home
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
 	}
 }
