@@ -168,6 +168,100 @@ func TestSquashAndCI(t *testing.T) {
 	}
 }
 
+func TestCIMergeWithUpstream(t *testing.T) {
+	for _, strategy := range []string{"rebase", "squash"} {
+		t.Run(strategy, func(t *testing.T) {
+			f := fresh(t)
+			f.file("base", "base")
+			base := f.commit("base")
+			f.git("switch", "-c", "pr")
+			f.file("first", "one")
+			first := f.commit("first")
+			must(t, f.notes.SaveNote(f.ctx, first, doc("first", "one", 1, 1)))
+			f.file("second", "two")
+			head := f.commit("second")
+			must(t, f.notes.SaveNote(f.ctx, head, doc("second", "two", 1, 1)))
+			f.git("switch", "main")
+			f.file("upstream", "unrelated")
+			upstream := f.commit("first")
+			if strategy == "rebase" {
+				f.git("cherry-pick", first, head)
+			} else {
+				f.git("merge", "--squash", "pr")
+				f.commit("second")
+			}
+			res, err := f.engine.CIMerge(f.ctx, CIMergeOptions{BaseSHA: base, HeadSHA: head, MergedSHA: "HEAD"})
+			must(t, err)
+			if res.FilesAttributed != 2 || res.CommitsProcessed != 2 {
+				t.Fatal(res)
+			}
+			f.expect("HEAD", "second", 1, "two")
+			if strategy == "rebase" {
+				f.expect("HEAD^", "first", 1, "one")
+			} else {
+				f.expect("HEAD", "first", 1, "one")
+			}
+			_, ok, err := f.notes.LoadNote(f.ctx, upstream)
+			must(t, err)
+			if ok {
+				t.Fatal("unrelated upstream commit acquired a note")
+			}
+		})
+	}
+}
+
+func TestSyncRevokedRecipient(t *testing.T) {
+	bob := fresh(t)
+	bare := t.TempDir()
+	bob.git("init", "--bare", "-b", "main", bare)
+	bob.git("remote", "add", "origin", bare)
+	bob.file("f", "one")
+	sha := bob.commit("base")
+	bob.git("push", "origin", "main")
+	alice := fixtureAt(t, t.TempDir())
+	alice.git("clone", bare, ".")
+	cfg := config.DefaultRepoConfig()
+	cfg.Encryption = config.EncryptionAge
+	var keys []string
+	for _, peer := range []*fixture{bob, alice} {
+		key, err := crypto.GenerateIdentity()
+		must(t, err)
+		cfg.AddRecipient(key.PublicKey, "")
+		keys = append(keys, key.PublicKey)
+		peer.notes = peer.notes.WithIdentityLookup(crypto.IdentityLookupOptions{EnvKey: key.PrivateKey})
+		peer.engine = NewEngine(peer.repo, peer.cfg, peer.notes)
+	}
+	must(t, bob.cfg.Save(bob.ctx, cfg))
+	must(t, bob.notes.SaveNote(bob.ctx, sha, doc("f", "one", 1, 1)))
+	for _, peer := range []*fixture{bob, alice} {
+		_, err := peer.engine.Sync(peer.ctx, SyncOptions{})
+		must(t, err)
+	}
+	alice.expect(sha, "f", 1, "one")
+	cfg.RemoveRecipient(keys[1])
+	must(t, bob.cfg.Save(bob.ctx, cfg, bob.git("rev-parse", config.ConfigRef)))
+	_, err := bob.notes.ReencryptAll(bob.ctx)
+	must(t, err)
+	configTip := bob.git("rev-parse", config.ConfigRef)
+	notesTip := bob.git("rev-parse", config.NotesRef)
+	for _, peer := range []*fixture{bob, alice} {
+		_, err := peer.engine.Sync(peer.ctx, SyncOptions{})
+		must(t, err)
+		got, _, err := peer.cfg.Load(peer.ctx)
+		must(t, err)
+		if !slices.Equal(got.RecipientKeys(), keys[:1]) {
+			t.Fatal("sync restored a removed recipient")
+		}
+		if peer.git("rev-parse", config.ConfigRef) != configTip || peer.git("rev-parse", config.NotesRef) != notesTip {
+			t.Fatal("sync did not preserve the rotated ref tips")
+		}
+	}
+	bob.expect(sha, "f", 1, "one")
+	if _, _, err := alice.notes.LoadNote(alice.ctx, sha); !errors.Is(err, crypto.ErrDecryptFailed) {
+		t.Fatalf("revoked identity got %v, want decryption failure", err)
+	}
+}
+
 func TestReencryptAll(t *testing.T) {
 	f := fresh(t)
 	f.file("f", "line")

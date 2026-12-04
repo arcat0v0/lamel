@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 
 	"lamel/internal/attribution"
@@ -99,17 +100,17 @@ func (e *Engine) files(ctx context.Context, rev string, selected paths) (map[str
 	return files, nil
 }
 
-func (e *Engine) reconcile(ctx context.Context, old, newSHA string) error {
+func (e *Engine) reconcile(ctx context.Context, old, newSHA string) (*attribution.NoteDoc, error) {
 	previous, _, err := e.notes.LoadNote(ctx, old)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	overlay, _, err := e.notes.LoadNote(ctx, newSHA)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if previous.IsEmpty() && overlay.IsEmpty() {
-		return nil
+		return nil, nil
 	}
 	selected := paths{}
 	selected.addDoc(previous)
@@ -117,23 +118,23 @@ func (e *Engine) reconcile(ctx context.Context, old, newSHA string) error {
 	for _, sha := range []string{old, newSHA} {
 		changes, err := e.repo.DiffTreeNameStatus(ctx, sha)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		selected.addChanges(changes)
 	}
 	before, err := e.files(ctx, old, selected)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	after, err := e.files(ctx, newSHA, selected)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	d, err := attribution.ReconcileRewrite(before, after, previous, overlay)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return e.notes.SaveNote(ctx, newSHA, d)
+	return d, e.notes.SaveNote(ctx, newSHA, d)
 }
 
 func (e *Engine) firstParent(ctx context.Context, sha string) (string, error) {
@@ -226,7 +227,7 @@ func (e *Engine) HandlePostRewrite(ctx context.Context, kind string, pairs []Rew
 	for _, sha := range order {
 		olds := groups[sha]
 		if len(olds) == 1 {
-			if err := e.reconcile(ctx, olds[0], sha); err != nil {
+			if _, err := e.reconcile(ctx, olds[0], sha); err != nil {
 				return err
 			}
 			continue
@@ -253,6 +254,76 @@ func remoteName(name string) string {
 	return name
 }
 
+func (e *Engine) isRebaseReplay(ctx context.Context, commits, replayed []string) (bool, error) {
+	for i, sha := range replayed {
+		parents, err := e.repo.CommitParents(ctx, sha)
+		if err != nil {
+			return false, err
+		}
+		if len(parents) != 1 || (i > 0 && parents[0] != replayed[i-1]) {
+			return false, nil
+		}
+		original, err := e.repo.CommitMeta(ctx, commits[i])
+		if err != nil {
+			return false, err
+		}
+		replay, err := e.repo.CommitMeta(ctx, sha)
+		if err != nil {
+			return false, err
+		}
+		if original.AuthorEmail != replay.AuthorEmail || original.Subject != replay.Subject {
+			return false, nil
+		}
+		oldChanges, err := e.repo.DiffTreeNameStatus(ctx, commits[i])
+		if err != nil {
+			return false, err
+		}
+		newChanges, err := e.repo.DiffTreeNameStatus(ctx, sha)
+		if err != nil {
+			return false, err
+		}
+		oldPaths, newPaths := paths{}, paths{}
+		oldPaths.addChanges(oldChanges)
+		newPaths.addChanges(newChanges)
+		if !maps.Equal(oldPaths, newPaths) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (e *Engine) attributeMerge(ctx context.Context, commits []string, base, merged string) (int, error) {
+	if len(commits) > 1 {
+		destination, err := e.repo.RevList(ctx, base+".."+merged)
+		if err != nil {
+			return 0, err
+		}
+		if len(destination) >= len(commits) {
+			replayed := destination[len(destination)-len(commits):]
+			match, err := e.isRebaseReplay(ctx, commits, replayed)
+			if err != nil {
+				return 0, err
+			}
+			if match {
+				files := paths{}
+				for i, sha := range replayed {
+					note, err := e.reconcile(ctx, commits[i], sha)
+					if err != nil {
+						return 0, err
+					}
+					files.addDoc(note)
+				}
+				return len(files), nil
+			}
+		}
+	}
+	changes, err := e.repo.DiffNameStatus(ctx, base, merged)
+	if err != nil {
+		return 0, err
+	}
+	return e.compose(ctx, commits, base, merged, changes)
+}
+
 func (e *Engine) CIMerge(ctx context.Context, opts CIMergeOptions) (*CIMergeResult, error) {
 	for _, ref := range []*string{&opts.BaseSHA, &opts.HeadSHA, &opts.MergedSHA} {
 		if *ref == "" {
@@ -271,11 +342,7 @@ func (e *Engine) CIMerge(ctx context.Context, opts CIMergeOptions) (*CIMergeResu
 	if err != nil {
 		return nil, err
 	}
-	changes, err := e.repo.DiffNameStatus(ctx, opts.BaseSHA, opts.MergedSHA)
-	if err != nil {
-		return nil, err
-	}
-	n, err := e.compose(ctx, commits, opts.BaseSHA, opts.MergedSHA, changes)
+	n, err := e.attributeMerge(ctx, commits, opts.BaseSHA, opts.MergedSHA)
 	if err != nil {
 		return nil, err
 	}
