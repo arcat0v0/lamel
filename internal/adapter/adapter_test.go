@@ -90,6 +90,40 @@ func TestHookEvents(t *testing.T) {
 	}
 }
 
+func TestCodexApplyPatchCommand(t *testing.T) {
+	const session = "01a24048-1db2-7502-8ee7-7192fe844dbb"
+	const cwd = `C:\Users\arcat\Develop\lamel`
+	const patch = "*** Begin Patch\n*** Update File: dogfood_live_probe.txt\n@@\n-old\n+new\n*** End Patch"
+	const success = "Exit code: 0\nWall time: 0 seconds\nOutput:\nSuccess. Updated the following files:\nM dogfood_live_probe.txt\n"
+	a, _ := NewRegistry().Get("codex-cli")
+	for _, tc := range []struct {
+		event    string
+		response any
+		phase    Phase
+		skip     bool
+	}{
+		{"PreToolUse", nil, PhasePre, false},
+		{"PostToolUse", success, PhasePost, false},
+		{"PostToolUse", "Exit code: 1\nOutput:\nfailed", PhasePost, true},
+		{"PostToolUse", map[string]bool{"isError": true}, PhasePost, true},
+		{"PostToolUse", map[string]bool{"isError": false}, PhasePost, false},
+		{"PreToolUse", map[string]bool{"isError": true}, PhasePre, false},
+	} {
+		payload := map[string]any{"session_id": session, "cwd": cwd, "hook_event_name": tc.event, "model": "gpt-6.2-sol", "tool_name": "apply_patch", "tool_input": map[string]string{"command": patch}}
+		if tc.response != nil {
+			payload["tool_response"] = tc.response
+		}
+		data, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, err := a.Parse(ParseInput{Stdin: data})
+		if err != nil || event.Phase != tc.phase || event.Skip != tc.skip || event.Actor.Model != "gpt-6.2-sol" || event.Actor.SessionID != session || event.CWD != cwd || !reflect.DeepEqual(event.Files, []FileEdit{{"dogfood_live_probe.txt", nil}}) {
+			t.Errorf("%s: %+v, %v", data, event, err)
+		}
+	}
+}
+
 func TestFallbacksAndSkip(t *testing.T) {
 	home := t.TempDir()
 	transcript := filepath.Join(home, "transcript")

@@ -228,6 +228,46 @@ process.env.LAMEL_BIN = "override bin";
 const plugin = await import("./plugin.mjs");
 if (agent === "opencode") {
  assert.equal(plugin.default.server,plugin.LamelOpenCodePlugin);
+ for (const ctx of [null, {}, {tool:{}}]) {
+   const dispose = await plugin.default.setup(ctx);
+   await dispose();
+ }
+ const registered = new Map();
+ let signal;
+ const dispose = await plugin.default.setup({
+   location:{project:{directory:"project-dir"}},
+   event:{async *subscribe(options) {
+     signal = options.signal;
+     yield {type:"session.step.started",data:{sessionID:"s",model:{id:"b",providerID:"a"}}};
+     yield {type:"message.updated",data:{info:{sessionID:"other",modelID:"m",providerID:"p"}}};
+   }},
+   tool:{hook(name, fn) {
+     registered.set(name,fn);
+     return {dispose:()=>registered.delete(name)};
+   }}
+ });
+ await new Promise(resolve => setImmediate(resolve));
+ const event = {tool:"write",sessionID:"s",id:"tool-id",input:{filePath:"v2.txt"}};
+ const result = {output:"updated",metadata:{files:[{file:"v2.txt"}]}};
+ const before = registered.get("execute.before");
+ const after = registered.get("execute.after");
+ await before(event);
+ await after({...event,status:"completed",result});
+ await before({...event,sessionID:"other"});
+ assert.equal(calls.pop().data.model,"p/m");
+ for (const failure of [{status:"error"},{error:"failed"},{result:{error:"failed"}},{result:{metadata:{error:"failed"}}}]) {
+   await after({...event,...failure});
+ }
+ await before({...event,tool:"read"});
+ await after({...event,tool:"read",result});
+ assert.deepEqual(calls.map(call=>call.args.at(-1)),["pre","post"]);
+ const payload = {tool_name:"write",tool_input:event.input,session_id:"s",model:"a/b",cwd:"project-dir"};
+ assert.deepEqual(calls[0].data,payload);
+ assert.deepEqual(calls[1].data,{...payload,metadata:result.metadata});
+ calls.length = 0;
+ await dispose();
+ assert.equal(signal.aborted,true);
+ assert.equal(registered.size,0);
  const hooks = await plugin.default.server(null);
  await hooks.event({event:{type:"message.updated",properties:{info:{sessionID:"s",providerID:"a",modelID:"b"}}}});
  const input={sessionID:"s",callID:"id",tool:"edit"};

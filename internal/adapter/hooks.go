@@ -16,6 +16,7 @@ type toolInput struct {
 	Edits     []TextEdit
 	Input     string
 	Patch     string
+	Command   string
 }
 
 func (t toolInput) textEdits() []TextEdit {
@@ -63,6 +64,7 @@ func parseCodex(in ParseInput) (*CheckpointEvent, error) {
 	var p struct {
 		toolEvent
 		ThreadID string `json:"thread-id"`
+		Response any    `json:"tool_response"`
 		Type     string
 		FilePath string `json:"file_path"`
 		Path     string
@@ -87,8 +89,16 @@ func parseCodex(in ParseInput) (*CheckpointEvent, error) {
 	}
 	inputPath := first(p.Input.FilePath, p.Input.Path, p.FilePath, p.Path)
 	e.addFile(inputPath, p.Input.textEdits())
-	for _, patch := range []string{p.Input.Input, p.Input.Patch} {
+	for _, patch := range []string{p.Input.Input, p.Input.Patch, p.Input.Command} {
 		e.addPatch(patch)
+	}
+	if e.Phase == PhasePost {
+		switch response := p.Response.(type) {
+		case string:
+			e.Skip = strings.Contains(response, "Exit code: ") && !strings.HasPrefix(response, "Exit code: 0")
+		case map[string]any:
+			e.Skip = response["isError"] == true
+		}
 	}
 	return e, nil
 }
