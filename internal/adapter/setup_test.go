@@ -210,6 +210,9 @@ func TestManagedExtensions(t *testing.T) {
 func runExtension(t *testing.T, name, script string) {
 	t.Helper()
 	home := t.TempDir()
+	if !strings.HasPrefix(script, "import { spawnSync } from \"node:child_process\";\n") {
+		t.Error("generated script must start with the spawnSync import")
+	}
 	fixture(t, filepath.Join(home, "plugin.mjs"), script)
 	fixture(t, filepath.Join(home, "check.mjs"), `import assert from "node:assert/strict";
 import child from "node:child_process";
@@ -229,10 +232,20 @@ if (agent === "opencode") {
  await hooks.event({event:{type:"message.updated",properties:{info:{sessionID:"s",providerID:"a",modelID:"b"}}}});
  const input={sessionID:"s",callID:"id",tool:"edit"};
  await hooks["tool.execute.before"](input,{args:{path:"file"}});
- await hooks["chat.params"]({sessionID:"s",model:{providerID:"p",id:"m"}},{});
+ await hooks["chat.params"]({sessionID:"s",model:"m",provider:"p"},{});
  await hooks["tool.execute.after"](input,{metadata:{filePath:"other"}});
  assert.equal(calls[1].data.metadata.filePath,"other");
  await hooks["tool.execute.after"](input,{result:{success:false}});
+ for (const [model, provider, want] of [["m",{id:"p"},"p/m"], ["q/m","p","q/m"], [{id:"q/m",providerID:"p"},null,"q/m"]]) {
+   await hooks["chat.params"]({sessionID:"s",model,provider},{});
+   await hooks["tool.execute.before"](input,{});
+   assert.equal(calls.pop().data.model,want);
+ }
+ for (const tool of ["read","grep","bash","ast_edit","hashline_edit"]) {
+   const ignored={...input,tool};
+   await hooks["tool.execute.before"](ignored,{});
+   await hooks["tool.execute.after"](ignored,{});
+ }
 } else {
  const hooks={};
  plugin.default({on:(name,cb)=>hooks[name]=cb});
@@ -241,6 +254,13 @@ if (agent === "opencode") {
  ctx.model={provider:"p",id:"m"};
  await hooks.tool_result({toolCallId:"id"},ctx);
  await hooks.tool_result({toolCallId:"id",isError:true},ctx);
+ for (const toolName of ["read","grep","bash","AST_EDIT","HASHLINE_EDIT"]) {
+   const before=calls.length;
+   await hooks.tool_call({toolCallId:"extra",toolName,input:{path:"f"}},ctx);
+   await hooks.tool_result({toolCallId:"extra"},ctx);
+   const editable=toolName==="AST_EDIT" || (toolName==="HASHLINE_EDIT" && agent==="omp");
+   assert.equal(calls.splice(before).length,editable ? 2 : 0,toolName);
+ }
 }
 assert.equal(calls.length,2);
 for (const [i,{bin,args,opts,data}] of calls.entries()){

@@ -5,11 +5,18 @@ import "strconv"
 const extensionMarker = "lamel-managed-v1"
 
 func extensionScript(agent, bin string) string {
-	header := `const LAMEL_MANAGED_EXTENSION = "` + extensionMarker + `";
-import { spawnSync } from "node:child_process";
+	header := `import { spawnSync } from "node:child_process";
+const LAMEL_MANAGED_EXTENSION = "` + extensionMarker + `";
 
 const configuredBin = ` + strconv.Quote(bin) + `;
 const adapter = ` + strconv.Quote(agent) + `;
+const editTools = new Set(["write", "edit", "patch", "apply_patch", "multiedit"]);
+if (adapter === "pi" || adapter === "omp") editTools.add("ast_edit");
+if (adapter === "omp") editTools.add("hashline_edit");
+
+function isEditTool(name) {
+  return typeof name === "string" && editTools.has(name.toLowerCase());
+}
 
 function remember(map, key, value) {
   if (!key) return;
@@ -30,10 +37,9 @@ function record(phase, payload) {
 }
 
 function modelName(model, provider) {
-  if (typeof model === "string") return model;
-  const id = model?.modelID || model?.id;
-  const owner = model?.providerID || model?.provider || provider?.id || provider;
-  return owner && id ? owner + "/" + id : id;
+  const id = typeof model === "string" ? model : model?.modelID || model?.id;
+  const owner = model?.providerID || model?.provider || (typeof provider === "string" ? provider : provider?.id);
+  return owner && id && !id.includes("/") ? owner + "/" + id : id;
 }
 `
 	if agent == "opencode" {
@@ -56,6 +62,7 @@ export default function (pi) {
   }
   pi.on("tool_call", (event, ctx) => {
     try {
+      if (!isEditTool(event?.toolName)) return;
       const call = { toolName: event?.toolName, input: event?.input };
       remember(calls, event?.toolCallId, call);
       capture("pre", ctx, call);
@@ -65,9 +72,10 @@ export default function (pi) {
     try {
       const call = calls.get(event?.toolCallId);
       calls.delete(event?.toolCallId);
-      if (event?.isError === true) return;
+      const toolName = event?.toolName || call?.toolName;
+      if (event?.isError === true || !isEditTool(toolName)) return;
       capture("post", ctx, {
-        toolName: event?.toolName || call?.toolName,
+        toolName,
         input: event?.input || call?.input
       });
     } catch {}
@@ -110,6 +118,7 @@ export const LamelOpenCodePlugin = async (ctx) => {
     },
     "tool.execute.before": async (input, output) => {
       try {
+        if (!isEditTool(input?.tool)) return;
         const args = output?.args || input?.args || {};
         remember(calls, callKey(input), args);
         capture("pre", input, args);
@@ -117,6 +126,7 @@ export const LamelOpenCodePlugin = async (ctx) => {
     },
     "tool.execute.after": async (input, output) => {
       try {
+        if (!isEditTool(input?.tool)) return;
         const key = callKey(input);
         const args = calls.get(key) || input?.args || {};
         calls.delete(key);
