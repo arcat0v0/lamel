@@ -1,0 +1,143 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"lamel/internal/adapter"
+	"lamel/internal/attribution"
+	"lamel/internal/config"
+	"lamel/internal/gitcli"
+	"lamel/internal/worktree"
+)
+
+func (a *App) recordInput() ([]byte, error) {
+	if a.stdin == nil {
+		return nil, nil
+	}
+	if f, ok := a.stdin.(*os.File); ok {
+		info, err := f.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&os.ModeCharDevice != 0 {
+			return nil, nil
+		}
+	}
+	return io.ReadAll(a.stdin)
+}
+
+func (a *App) record(ctx context.Context, args []string) error {
+	f := options("record")
+	name := f.String("adapter", "generic", "adapter name")
+	phase := f.String("phase", "", "pre or post")
+	var g adapter.GenericOptions
+	f.StringVar(&g.Kind, "kind", "", "actor kind")
+	f.StringVar(&g.Agent, "agent", "", "agent name")
+	f.StringVar(&g.Model, "model", "", "model name")
+	f.StringVar(&g.OperatorName, "operator-name", "", "operator name")
+	f.StringVar(&g.OperatorEmail, "operator-email", "", "operator email")
+	f.StringVar(&g.SessionID, "session-id", "", "session ID")
+	f.StringVar(&g.TaskID, "task-id", "", "task ID")
+	f.StringVar(&g.Summary, "summary", "", "summary")
+	f.Func("file", "edited file", func(s string) error { g.Files = append(g.Files, s); return nil })
+	if err := f.parse(args, -1); err != nil {
+		return err
+	}
+	adp, ok := adapter.NewRegistry().Get(*name)
+	if !ok {
+		return usage("unknown adapter %q", *name)
+	}
+	manual := *name == "generic"
+	if manual && f.NArg() != 0 {
+		return usage("record expects --file for each path")
+	}
+	in := adapter.ParseInput{Phase: adapter.Phase(*phase), Args: f.Args(), HomeDir: a.homeDir, Now: time.Now().UTC(), GenericFlags: &g}
+	var err error
+	in.Stdin, err = a.recordInput()
+	var event *adapter.CheckpointEvent
+	if err == nil {
+		event, err = adp.Parse(in)
+	}
+	if err != nil {
+		if manual {
+			return usageError{err}
+		}
+		fmt.Fprintln(a.stderr, "lamel: warning:", err)
+		a.stdout.Write(adp.DefaultStdout(in.Phase))
+		return nil
+	}
+	if !event.Skip {
+		for _, file := range event.Files {
+			if err := a.recordFile(ctx, event, file, manual); err != nil {
+				if manual {
+					return err
+				}
+				fmt.Fprintln(a.stderr, "lamel: warning:", err)
+			}
+		}
+	}
+	if !manual {
+		a.stdout.Write(event.StdoutPayload)
+		return nil
+	}
+	if *f.json {
+		return a.output(map[string]any{"phase": event.Phase, "files": len(event.Files)})
+	}
+	return nil
+}
+
+func (a *App) recordFile(ctx context.Context, event *adapter.CheckpointEvent, file adapter.FileEdit, manual bool) error {
+	var dirs []string
+	if filepath.IsAbs(file.Path) {
+		dirs = append(dirs, filepath.Dir(file.Path))
+	}
+	if event.CWD != "" {
+		dirs = append(dirs, a.path(event.CWD))
+	}
+	for _, root := range event.WorkspaceRoots {
+		if root != "" {
+			dirs = append(dirs, a.path(root))
+		}
+	}
+	dirs = append(dirs, a.workDir)
+	for _, dir := range dirs {
+		r := gitcli.NewRepo(dir, nil)
+		if _, err := r.TopLevel(ctx); err != nil {
+			continue
+		}
+		if !manual {
+			enabled, err := config.NewStore(r).IsEnabled(ctx)
+			if err != nil || !enabled {
+				return err
+			}
+		}
+		tracker := worktree.NewTracker(r)
+		if manual {
+			_, _, inside, err := tracker.ResolveRepoPath(ctx, file.Path)
+			if err != nil {
+				return err
+			}
+			if !inside {
+				return fmt.Errorf("%q is outside the trackable working tree", file.Path)
+			}
+		}
+		if event.Phase == adapter.PhasePre {
+			return tracker.RecordPre(ctx, file.Path)
+		}
+		edits := make([]attribution.TextEdit, len(file.Edits))
+		for i, e := range file.Edits {
+			edits[i] = attribution.TextEdit(e)
+		}
+		return tracker.RecordPost(ctx, file.Path, event.Actor, edits)
+	}
+	if manual {
+		return errors.New("record requires a Git repository")
+	}
+	return nil
+}
