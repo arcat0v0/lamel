@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"lamel/internal/attribution"
+	"github.com/arcat0v0/lamel/internal/attribution"
 )
 
 func TestActorValidate(t *testing.T) {

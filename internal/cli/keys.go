@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 
-	"lamel/internal/config"
-	"lamel/internal/crypto"
+	"github.com/arcat0v0/lamel/internal/config"
+	"github.com/arcat0v0/lamel/internal/crypto"
 )
 
 func generate(path string, force bool) (string, error) {

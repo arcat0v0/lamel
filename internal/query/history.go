@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"lamel/internal/attribution"
-	"lamel/internal/gitcli"
+	"github.com/arcat0v0/lamel/internal/attribution"
+	"github.com/arcat0v0/lamel/internal/gitcli"
 )
 
 func projectRange(active []bool, oldCount int, hunks []attribution.DiffHunk) (parent []bool, touched []int) {

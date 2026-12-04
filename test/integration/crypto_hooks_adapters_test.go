@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"lamel/internal/crypto"
-	"lamel/internal/query"
+	"github.com/arcat0v0/lamel/internal/crypto"
+	"github.com/arcat0v0/lamel/internal/query"
 )
 
 type chaRepo struct {

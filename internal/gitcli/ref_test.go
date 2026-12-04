@@ -2,7 +2,7 @@ package gitcli_test
 
 import (
 	"bytes"
-	"lamel/internal/gitcli"
+	"github.com/arcat0v0/lamel/internal/gitcli"
 	"os"
 	"path/filepath"
 	"reflect"

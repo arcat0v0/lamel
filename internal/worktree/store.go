@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"lamel/internal/attribution"
+	"github.com/arcat0v0/lamel/internal/attribution"
 )
 
 var ErrLockTimeout = errors.New("worktree file lock timed out")

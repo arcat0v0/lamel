@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	a "lamel/internal/attribution"
-	"lamel/internal/gitcli"
+	a "github.com/arcat0v0/lamel/internal/attribution"
+	"github.com/arcat0v0/lamel/internal/gitcli"
 )
 
 var ai = a.Actor{Kind: a.KindAI, Agent: "demo", Model: "one"}

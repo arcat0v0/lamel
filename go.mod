@@ -1,4 +1,4 @@
-module lamel
+module github.com/arcat0v0/lamel
 
 go 1.26.4
 

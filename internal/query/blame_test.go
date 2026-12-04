@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"lamel/internal/attribution"
-	"lamel/internal/crypto"
-	"lamel/internal/gitcli"
+	"github.com/arcat0v0/lamel/internal/attribution"
+	"github.com/arcat0v0/lamel/internal/crypto"
+	"github.com/arcat0v0/lamel/internal/gitcli"
 )
 
 type countingRunner struct {

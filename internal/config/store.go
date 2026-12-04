@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"lamel/internal/gitcli"
+	"github.com/arcat0v0/lamel/internal/gitcli"
 	"slices"
 	"strconv"
 	"strings"

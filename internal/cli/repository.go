@@ -7,11 +7,11 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"lamel/internal/adapter"
-	"lamel/internal/attribution"
-	"lamel/internal/hook"
-	"lamel/internal/query"
-	"lamel/internal/rewrite"
+	"github.com/arcat0v0/lamel/internal/adapter"
+	"github.com/arcat0v0/lamel/internal/attribution"
+	"github.com/arcat0v0/lamel/internal/hook"
+	"github.com/arcat0v0/lamel/internal/query"
+	"github.com/arcat0v0/lamel/internal/rewrite"
 )
 
 func (a *App) setup(_ context.Context, args []string) error {

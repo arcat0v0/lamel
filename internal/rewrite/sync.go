@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 
-	"lamel/internal/attribution"
-	"lamel/internal/config"
-	"lamel/internal/gitcli"
+	"github.com/arcat0v0/lamel/internal/attribution"
+	"github.com/arcat0v0/lamel/internal/config"
+	"github.com/arcat0v0/lamel/internal/gitcli"
 )
 
 type SyncOptions struct {

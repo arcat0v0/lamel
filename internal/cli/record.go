@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 	"time"
 
-	"lamel/internal/adapter"
-	"lamel/internal/attribution"
-	"lamel/internal/config"
-	"lamel/internal/gitcli"
-	"lamel/internal/worktree"
+	"github.com/arcat0v0/lamel/internal/adapter"
+	"github.com/arcat0v0/lamel/internal/attribution"
+	"github.com/arcat0v0/lamel/internal/config"
+	"github.com/arcat0v0/lamel/internal/gitcli"
+	"github.com/arcat0v0/lamel/internal/worktree"
 )
 
 func (a *App) recordInput() ([]byte, error) {

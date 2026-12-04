@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"lamel/internal/cli"
+	"github.com/arcat0v0/lamel/internal/cli"
 )
 
 func TestAppVersionAndHelp(t *testing.T) {

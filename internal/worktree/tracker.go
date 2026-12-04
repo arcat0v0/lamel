@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"lamel/internal/attribution"
-	"lamel/internal/gitcli"
+	"github.com/arcat0v0/lamel/internal/attribution"
+	"github.com/arcat0v0/lamel/internal/gitcli"
 )
 
 type Tracker struct {

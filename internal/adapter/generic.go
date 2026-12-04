@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"errors"
 
-	"lamel/internal/attribution"
+	"github.com/arcat0v0/lamel/internal/attribution"
 )
 
 func parseGeneric(in ParseInput) (*CheckpointEvent, error) {

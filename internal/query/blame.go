@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"lamel/internal/attribution"
+	"github.com/arcat0v0/lamel/internal/attribution"
 )
 
 func comparisonLines(lines []string, ignoreWS bool) []string {

@@ -3,8 +3,8 @@ package cli_test
 import (
 	"bytes"
 	"encoding/json"
-	"lamel/internal/cli"
-	"lamel/internal/crypto"
+	"github.com/arcat0v0/lamel/internal/cli"
+	"github.com/arcat0v0/lamel/internal/crypto"
 	"os"
 	"os/exec"
 	"path/filepath"

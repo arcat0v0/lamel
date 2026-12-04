@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"lamel/internal/cli"
+	"github.com/arcat0v0/lamel/internal/cli"
 )
 
 var version = "0.1.0-dev"

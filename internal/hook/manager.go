@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"lamel/internal/config"
-	"lamel/internal/gitcli"
-	"lamel/internal/rewrite"
-	"lamel/internal/worktree"
+	"github.com/arcat0v0/lamel/internal/config"
+	"github.com/arcat0v0/lamel/internal/gitcli"
+	"github.com/arcat0v0/lamel/internal/rewrite"
+	"github.com/arcat0v0/lamel/internal/worktree"
 )
 
 const (

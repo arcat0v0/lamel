@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"lamel/internal/attribution"
-	"lamel/internal/query"
-	"lamel/internal/rewrite"
+	"github.com/arcat0v0/lamel/internal/attribution"
+	"github.com/arcat0v0/lamel/internal/query"
+	"github.com/arcat0v0/lamel/internal/rewrite"
 )
 
 const rsNotes = "refs/notes/lamel"

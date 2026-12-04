@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"lamel/internal/attribution"
-	"lamel/internal/query"
+	"github.com/arcat0v0/lamel/internal/attribution"
+	"github.com/arcat0v0/lamel/internal/query"
 )
 
 type coreRepo struct {

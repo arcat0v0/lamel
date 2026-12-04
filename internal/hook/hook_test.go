@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"lamel/internal/config"
-	"lamel/internal/gitcli"
-	"lamel/internal/worktree"
+	"github.com/arcat0v0/lamel/internal/config"
+	"github.com/arcat0v0/lamel/internal/gitcli"
+	"github.com/arcat0v0/lamel/internal/worktree"
 )
 
 func TestMain(m *testing.M) {

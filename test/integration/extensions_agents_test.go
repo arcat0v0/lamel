@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"lamel/internal/query"
+	"github.com/arcat0v0/lamel/internal/query"
 )
 
 const (
