@@ -103,7 +103,7 @@ func (f fields) collectFiles(e *CheckpointEvent) {
 			case string:
 				e.addFile(value, nil)
 			case map[string]any:
-				e.addFile(fields(value).text("filePath", "filepath", "file_path", "path", "relativePath"), nil)
+				e.addFile(fields(value).text("filePath", "filepath", "file_path", "path", "file", "relativePath"), nil)
 			}
 		}
 	}

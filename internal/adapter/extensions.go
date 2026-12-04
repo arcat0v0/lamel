@@ -137,5 +137,58 @@ export const LamelOpenCodePlugin = async (ctx) => {
   };
 };
 
-export default { id: "lamel-attribution", server: LamelOpenCodePlugin };
+async function setupOpenCode2(ctx) {
+  if (!ctx || typeof ctx.tool?.hook !== "function") return async () => {};
+  const cwd = ctx.location?.directory || ctx.location?.project?.directory || process.cwd();
+  const controller = new AbortController();
+  const modelBySession = new Map();
+  async function trackModels() {
+    const events = await ctx.event?.subscribe?.({ signal: controller.signal });
+    if (!events) return;
+    for await (const event of events) {
+      let info;
+      if (event?.type === "session.step.started") info = event.data;
+      if (event?.type === "message.updated") info = event.data?.info || event.properties?.info;
+      const model = modelName(info?.model || info?.modelID, info?.providerID);
+      if (model) remember(modelBySession, info?.sessionID, model);
+    }
+  }
+  void trackModels().catch(() => {});
+  function capture(phase, event, metadata) {
+    record(phase, {
+      tool_name: event.tool,
+      tool_input: event.input || {},
+      session_id: event.sessionID,
+      model: modelBySession.get(event.sessionID),
+      metadata,
+      cwd
+    });
+  }
+  let beforeReg, afterReg;
+  async function dispose() {
+    controller.abort();
+    try { await beforeReg?.dispose?.(); } catch {}
+    try { await afterReg?.dispose?.(); } catch {}
+  }
+  try {
+    beforeReg = await ctx.tool.hook("execute.before", async (event) => {
+      try {
+        if (isEditTool(event?.tool)) capture("pre", event);
+      } catch {}
+    });
+    afterReg = await ctx.tool.hook("execute.after", async (event) => {
+      try {
+        if (!isEditTool(event?.tool)) return;
+        if ((event.status && event.status !== "completed") || event.error || event.result?.error || event.result?.metadata?.error) return;
+        capture("post", event, event.result?.metadata);
+      } catch {}
+    });
+  } catch (error) {
+    await dispose();
+    throw error;
+  }
+  return dispose;
+}
+
+export default { id: "lamel-attribution", server: LamelOpenCodePlugin, setup: setupOpenCode2 };
 `

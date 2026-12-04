@@ -147,6 +147,8 @@ func TestE2EGeneratedExtensionsExecuteInJSRuntime(t *testing.T) {
 	r.git("add", ".")
 	r.git("commit", "-m", "live extension e2e")
 	r.blame("omp_err.go", chaOwner{kind: "unknown"})
+	r.blame("oc_failed.go", chaOwner{kind: "unknown"})
+	r.blame("oc_read.go", chaOwner{kind: "unknown"})
 	for _, tc := range []struct{ path, agent, model, session string }{
 		{"omp_live.go", "omp", "openai/gpt-6.2-astra", "omp-live-1"},
 		{"pi_live.go", "pi", "anthropic/claude-opus-4-6", "pi-live-1"},
@@ -208,11 +210,34 @@ async function openCodeCall(plugin, sessionID, tool, filePath) {
   writeFileSync(filePath, "package updated\n");
   await plugin["tool.execute.after"](input, {});
 }
-const v2 = await opencode.default.server(ctx);
-await v2.event({ event: { type: "message.updated", properties: { info: {
-  sessionID: "oc-v2", providerID: "openai", modelID: "gpt-6.2-astra"
-} } } });
-await openCodeCall(v2, "oc-v2", "write", "oc_v2.go");
+const callbacks = new Map();
+let signal;
+const dispose = await opencode.default.setup({
+  location: { directory: repoDir },
+  event: { async *subscribe(options) {
+    signal = options.signal;
+    yield { type: "session.step.started", data: {
+      sessionID: "oc-v2", model: { id: "gpt-6.2-astra", providerID: "openai" }
+    } };
+  } },
+  tool: { hook(name, fn) {
+    callbacks.set(name, fn);
+    return { dispose: () => callbacks.delete(name) };
+  } }
+});
+await new Promise(resolve => setImmediate(resolve));
+for (const [file, tool, status] of [
+  ["oc_v2.go", "write", "completed"],
+  ["oc_failed.go", "write", "error"],
+  ["oc_read.go", "read", "completed"]
+]) {
+  const event = { tool, sessionID: "oc-v2", id: file, input: {} };
+  await callbacks.get("execute.before")(event);
+  writeFileSync(file, "package updated\n");
+  await callbacks.get("execute.after")({ ...event, status, result: { output: "", metadata: { files: [{ file }] } } });
+}
+await dispose();
+if (!signal.aborted || callbacks.size) throw Error("OpenCode subscriptions still active");
 const v1 = await opencode.LamelOpenCodePlugin(ctx);
 await v1["chat.params"]({ sessionID: "oc-v1", provider: "anthropic", model: "claude-sonnet-4-6" });
 await openCodeCall(v1, "oc-v1", "edit", "oc_v1.go");
