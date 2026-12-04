@@ -143,8 +143,30 @@ func TestPreserveUneditableHooks(t *testing.T) {
 	}
 }
 
+func pathWithoutLamel() string {
+	var kept []string
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == "" {
+			continue
+		}
+		if hasBinary(dir, "lamel") || hasBinary(dir, "lamel.exe") {
+			continue
+		}
+		kept = append(kept, dir)
+	}
+	return strings.Join(kept, string(os.PathListSeparator))
+}
+
+func hasBinary(dir, name string) bool {
+	info, err := os.Stat(filepath.Join(dir, name))
+	return err == nil && !info.IsDir()
+}
+
 func TestChaining(t *testing.T) {
+	gitPath, err := exec.LookPath("git")
+	check(t, err)
 	repo, m := repository(t)
+	t.Setenv("PATH", pathWithoutLamel())
 	dir := repo.Dir()
 	git(t, dir, "config", "core.hooksPath", "custom hooks")
 	hooks := filepath.Join(dir, "custom hooks")
@@ -172,7 +194,7 @@ func TestChaining(t *testing.T) {
 				t.Fatal(results)
 			}
 		}
-		cmd := exec.Command("git", "hook", "run", HookPrePush, "--", "one", "two")
+		cmd := exec.Command(gitPath, "hook", "run", HookPrePush, "--", "one", "two")
 		cmd.Dir = dir
 		out, err := cmd.CombinedOutput()
 		if (err != nil) != (tc.code != 0) || cmd.ProcessState.ExitCode() != tc.code || !strings.Contains(string(out), "custom") || strings.Contains(string(out), "hook pre-push one two") != tc.invoked {
