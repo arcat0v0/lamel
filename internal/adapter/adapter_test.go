@@ -23,7 +23,7 @@ func fixture(t *testing.T, path, data string) {
 
 func TestRegistryAndContracts(t *testing.T) {
 	r := NewRegistry()
-	names := []string{"antigravity", "claude-code", "codex-cli", "cursor", "gemini-cli", "generic"}
+	names := []string{"antigravity", "claude-code", "codex-cli", "cursor", "gemini-cli", "generic", "omp", "opencode", "pi"}
 	if !slices.Equal(r.Names(), names) {
 		t.Fatal(r.Names())
 	}
@@ -66,6 +66,10 @@ func TestHookEvents(t *testing.T) {
 		roots         []string
 		session       string
 	}{
+		{"opencode", `{"event":"tool.execute.before","tool":"edit","model":"m","sessionID":"s","cwd":"root","metadata":{"filepath":"f"},"args":{"oldString":"a","newString":"b"}}`, PhasePre, []FileEdit{{"f", []TextEdit{{"a", "b"}}}}, nil, "s"},
+		{"pi", `{"event":"tool_call","toolName":"AST_EDIT","model":{"id":"m"},"sessionId":"s","cwd":"root","workspaceRoots":["root"],"args":{"target_file":"f","edits":[{"oldText":"a","newText":""},{"old_text":"","new_text":"b"}]}}`, PhasePre, []FileEdit{{"f", []TextEdit{{"a", ""}, {"", "b"}}}}, []string{"root"}, "s"},
+		{"omp", `{"hook_event_name":"tool_execution_end","tool_name":"HASHLINE_EDIT","model":"m","session_id":"s","cwd":"root","workspace_roots":["root"],"input":{"path":"f","old_string":"a","new_string":"b","paths":["g","f"]}}`, PhasePost, []FileEdit{{"f", []TextEdit{{"a", "b"}}}, {"g", nil}}, []string{"root"}, "s"},
+		{"opencode", `{"event":"tool.execute.after","tool":"multiedit","model":{"modelID":"m"},"sessionID":"s","cwd":"root","args":{"filePath":"f","oldString":"a","newString":"b","patchText":"*** Update File: g\n*** Add File: h\n*** Move to: i"},"metadata":{"filepath":"j","files":["k","f"]}}`, PhasePost, []FileEdit{{"f", []TextEdit{{"a", "b"}}}, {"g", nil}, {"h", nil}, {"i", nil}, {"j", nil}, {"k", nil}}, nil, "s"},
 		{"claude-code", `{"hook_event_name":"PreToolUse","session_id":"s","cwd":"root","model":"m","tool_name":"MULTIedit","tool_input":{"file_path":"f","edits":[{"old_string":"","new_string":"a"},{"old_string":"b","new_string":""}]}}`, PhasePre, []FileEdit{{"f", []TextEdit{{"", "a"}, {"b", ""}}}}, nil, "s"},
 		{"codex-cli", `{"type":"Stop","thread-id":"s","cwd":"root","model":"m","file_path":"a","path":"b","files":["b","c"],"tool_input":{"path":"d","old_string":"x","new_string":"y","input":"*** Update File: e\n*** Move to: new e\n+*** Add File: ignore","patch":"*** Add File: f\r\n"}}`, PhasePost, []FileEdit{{"a", nil}, {"b", nil}, {"c", nil}, {"d", []TextEdit{{"x", "y"}}}, {"e", nil}, {"new e", nil}, {"f", nil}}, nil, "s"},
 		{"cursor", `{"file_path":"f","cwd":"root","model":"m","conversation_id":"s","generation_id":"other","workspace_roots":["root","second"],"edits":[{"old_string":"x","new_string":"y"},{"old_string":"z","new_string":""}]}`, PhasePost, []FileEdit{{"f", []TextEdit{{"x", "y"}, {"z", ""}}}}, []string{"root", "second"}, "s"},
@@ -193,5 +197,68 @@ func TestGeneric(t *testing.T) {
 	e, err := a.Parse(ParseInput{Now: now, Stdin: []byte(`{"kind":"ai","agent":"old","model":"m","file":"old","files":["old2"],"edits":[{"old_string":"x","new_string":"y"}],"operator":{"name":"old","email":"email"},"task_id":"t","session_id":"s","phase":"post","summary":"old"}`), GenericFlags: &GenericOptions{Agent: "new", OperatorName: "new", File: "new", Files: []string{"second"}, Phase: PhasePre, Summary: "summary"}})
 	if err != nil || e.Phase != PhasePre || e.StdoutPayload != nil || e.Skip || e.Actor.Agent != "new" || e.Actor.Model != "m" || e.Actor.Operator.Name != "new" || e.Actor.Operator.Email != "email" || e.Actor.TaskID != "t" || e.Actor.SessionID != "s" || e.Actor.Summary != "summary" || e.Actor.Timestamp != now || !reflect.DeepEqual(e.Files, []FileEdit{{"new", []TextEdit{{"x", "y"}}}, {"second", nil}}) {
 		t.Fatalf("%+v %v", e, err)
+	}
+}
+
+func TestExtensionModelResolution(t *testing.T) {
+	for _, c := range []struct{ name, path, config, want string }{
+		{"pi", ".pi/agent/settings.json", `{"defaultProvider":"p","defaultModel":"m","model":"other"}`, "p/m"},
+		{"pi", ".pi/agent/settings.json", `{"defaultModel":"m"}`, "m"},
+		{"pi", ".pi/agent/settings.json", `{"model":"m"}`, "m"},
+		{"omp", ".omp/agent/config.yml", "model: fallback\nmodelRoles:\n  alternate:\n    default: wrong\n  default: 'p/m' # user's choice", "p/m"},
+		{"omp", ".omp/agent/config.yml", "other:\n  model: wrong\nmodel: \"p/m\" # chosen", "p/m"},
+		{"opencode", ".config/opencode/opencode.json", `{"model":"p/m"}`, "p/m"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, ok := NewRegistry().Get(c.name)
+			if !ok {
+				t.Fatal(c.name)
+			}
+			in := ParseInput{HomeDir: t.TempDir(), Stdin: []byte("{}"), Env: map[string]string{strings.ToUpper(c.name) + "_MODEL": "env"}}
+			check := func(want string) {
+				t.Helper()
+				e, err := a.Parse(in)
+				if err != nil || e.Actor.Model != want {
+					t.Fatalf("%+v %v want %s", e, err, want)
+				}
+			}
+			check("env")
+			fixture(t, filepath.Join(in.HomeDir, c.path), c.config)
+			check(c.want)
+			in.Stdin = []byte(`{"model":{"provider":"payload","id":"id"}}`)
+			check("payload/id")
+			if c.name == "opencode" {
+				in.Stdin = []byte(`{"model":{"providerID":"payload","modelID":"id"}}`)
+				check("payload/id")
+			}
+		})
+	}
+}
+func TestExtensionSkipAndPhase(t *testing.T) {
+	for _, name := range []string{"pi", "omp", "opencode"} {
+		a, ok := NewRegistry().Get(name)
+		if !ok {
+			t.Fatal(name)
+		}
+		for _, c := range []struct {
+			tool, event, field string
+			override, want     Phase
+			skip               bool
+		}{
+			{"WRITE", "tool_execution_start", `"is_error":true`, PhasePre, PhasePre, false},
+			{"apply_patch", "tool.execute.before", `"error":""`, PhasePre, PhasePre, false},
+			{"patch", "tool_result", `"isError":"failed"`, "", PhasePost, true},
+			{"edit", "tool.execute.after", `"error":{"message":"failed"}`, "", PhasePost, true},
+			{"edit", "tool_call", `"is_error":false`, PhasePost, PhasePost, false},
+			{"read", "tool_call", `"error":null`, PhasePre, PhasePre, true},
+			{"hashline_edit", "tool_result", `"isError":false`, PhasePost, PhasePost, name != "omp"},
+			{"ast_edit", "tool_result", `"isError":false`, PhasePost, PhasePost, name == "opencode"},
+		} {
+			data := `{"model":"m","tool_name":"` + c.tool + `","event":"` + c.event + `","tool_input":{"files":["f"]},` + c.field + `}`
+			e, err := a.Parse(ParseInput{Stdin: []byte(data), Phase: c.override})
+			if err != nil || e.Phase != c.want || e.Skip != c.skip {
+				t.Errorf("%s %s %+v %v", name, data, e, err)
+			}
+		}
 	}
 }

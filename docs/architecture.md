@@ -77,7 +77,7 @@ Every package owns one cohesive domain boundary; stateless algorithms stay as pu
 | `internal/gitcli` | Explicit `Runner` interface + `Repo` object wrapping system `git` (`rev-parse`, `notes`, `diff`, `blame -w -M`, `log`, `config`, `push/fetch`). | Stdlib |
 | `internal/config` | Per-repo opt-in status, encryption toggle, hidden `refs/notes/lamel-config` serialization/sync, and local `.git/config` cache. | `gitcli` |
 | `internal/worktree` | Ephemeral working-tree checkpoint state under `<git-dir>/lamel/` (naturally isolated per linked `git worktree`), per-file lock, baseline snapshot diffing, and partial-staging commit settlement. | `attribution`, `gitcli` |
-| `internal/adapter` | Canonical `CheckpointEvent` parser + 6 adapters (`claude-code`, `codex-cli`, `cursor`, `gemini-cli`, `antigravity`, `generic`) + idempotent `lamel setup` global hook installer. | `attribution` |
+| `internal/adapter` | Canonical `CheckpointEvent` parser + 9 adapters (`claude-code`, `codex-cli`, `cursor`, `gemini-cli`, `antigravity`, `omp`, `pi`, `opencode`, `generic`) + idempotent `lamel setup` global hook installer. | `attribution` |
 | `internal/hook` | Non-destructive chained Git Hook manager (`post-commit`, `post-rewrite`, `pre-push`), compatible with `.git/hooks`, `core.hooksPath`, Husky, and Lefthook; strict fail-open execution. | `gitcli`, `worktree`, `config`, `rewrite` |
 | `internal/rewrite` | History rewrite & merge attribution engine (`amend`, `rebase`, local `squash`, CI remote `Squash & Merge` / `Rebase & Merge`, and deterministic 3-way/union `refs/notes/lamel` merge). | `attribution`, `crypto`, `gitcli`, `config` |
 | `internal/query` | `blame` (current line owner + optional cross-commit depth) and `history` (full stacked modification timeline across commits + Squash stacks), delegating `-w` and `-M` to native Git. | `attribution`, `crypto`, `gitcli` |
@@ -217,7 +217,7 @@ Stored as a single commit/blob tree on `refs/notes/lamel-config` (never checked 
 
 ## 7. Agent Adapter Contracts (V1)
 
-All adapters translate agent-specific payloads into one canonical `CheckpointEvent` and write **only** protocol-compliant output to `stdout` (diagnostics always go to `stderr`).
+All nine adapters (eight hookable agents and `generic`) translate agent-specific payloads into one canonical `CheckpointEvent` and write **only** protocol-compliant output to `stdout` (diagnostics always go to `stderr`).
 
 | Adapter | User Global Config | Hook Event | Stdin / Arg Format | Stdout Contract | Model Resolution |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -226,6 +226,9 @@ All adapters translate agent-specific payloads into one canonical `CheckpointEve
 | `cursor` | `~/.cursor/hooks.json` | `afterFileEdit` | snake_case JSON stdin (`file_path`, `edits[]`, `workspace_roots`) | empty / `{}` | `payload.model` → env/config fallback |
 | `gemini-cli` | `~/.gemini/settings.json` | `AfterTool` (`write_file\|replace`) | snake_case JSON stdin (`session_id`, `transcript_path`, `tool_input.file_path`) | **strict `{}`** | `payload.model` → `transcript_path` → `GEMINI_MODEL` |
 | `antigravity` | `~/.gemini/config/hooks.json` | `PreToolUse`, `PostToolUse` (`write_file\|edit_file`) | camelCase JSON stdin (`conversationId`, `modelName`, `toolCall.args.Path`) | `{"decision":"allow"}` (Pre) / **strict `{}`** (Post) | `payload.modelName` |
+| `omp` | `~/.omp/agent/extensions/lamel.ts` | `tool_call`, `tool_result` | JSON stdin with tool input, session and model | `{}` | payload → `~/.omp/agent/config.yml` → `OMP_MODEL` |
+| `pi` | `~/.pi/agent/extensions/lamel.ts` | `tool_call`, `tool_result` | JSON stdin with tool input, session and model | `{}` | payload → `~/.pi/agent/settings.json` → `PI_MODEL` |
+| `opencode` | `~/.config/opencode/plugins/lamel.js` | `tool.execute.before`, `tool.execute.after` | JSON stdin with tool args, metadata and session model | `{}` | payload → `~/.config/opencode/opencode.json` → `OPENCODE_MODEL` |
 | `generic` | N/A | Manual / Custom Agent CLI | flags (`--agent`, `--model`, `--file`, `--kind`) or stdin JSON | empty / `--json` | required `--model` when `kind=ai` |
 
 ---
@@ -254,7 +257,7 @@ All adapters translate agent-specific payloads into one canonical `CheckpointEve
 ## 10. TDD & Verification Strategy
 
 1. **Unit Tests (`internal/attribution`, `internal/crypto`, `internal/adapter`)**:
-   - Table-driven tests covering actor validation (`ai` requires non-empty `agent` + `model`, `human`/`unknown` rules), span coalescing, whole-file folding, multi-edit diff projection, Squash stacking, `age` multi-recipient encrypt/decrypt + plaintext auto-detection, and all 6 adapter payload parsers.
+   - Table-driven tests covering actor validation (`ai` requires non-empty `agent` + `model`, `human`/`unknown` rules), span coalescing, whole-file folding, multi-edit diff projection, Squash stacking, `age` multi-recipient encrypt/decrypt + plaintext auto-detection, and all 9 adapter payload parsers.
 2. **Real-Git Integration Tests (`test/integration`)**:
    - Every integration test spins up an isolated temp directory with clean `HOME`, `GIT_CONFIG_GLOBAL`, real local repo + bare remote repo, and executes the real `git` binary + `lamel` CLI end-to-end:
      - Single commit with mixed `ai` (2 agents) + `unknown` edits → `lamel blame` & `lamel history`

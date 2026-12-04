@@ -33,6 +33,9 @@ type hookConfig struct {
 }
 
 var configs = map[string]hookConfig{
+	"pi":          {path: ".pi/agent/extensions/lamel.ts"},
+	"omp":         {path: ".omp/agent/extensions/lamel.ts"},
+	"opencode":    {path: ".config/opencode/plugins/lamel.js"},
 	"claude-code": {".claude/settings.json", "hooks", "Edit|Write|MultiEdit", []string{"PreToolUse", "PostToolUse"}},
 	"codex-cli":   {".codex/hooks.json", "hooks", "", []string{"PreToolUse", "PostToolUse", "Stop"}},
 	"cursor":      {".cursor/hooks.json", "hooks", "", []string{"afterFileEdit"}},
@@ -41,7 +44,7 @@ var configs = map[string]hookConfig{
 }
 
 func HookableAgents() []string {
-	return []string{"claude-code", "codex-cli", "cursor", "gemini-cli", "antigravity"}
+	return []string{"claude-code", "codex-cli", "cursor", "gemini-cli", "antigravity", "omp", "pi", "opencode"}
 }
 
 var simpleBin = regexp.MustCompile(`^[a-zA-Z0-9_./:\\-]+$`)
@@ -77,7 +80,7 @@ func InstallHooks(opts SetupOptions) ([]SetupChange, error) {
 			return nil, err
 		}
 	}
-	bin := commandBin(first(opts.LamelBin, "lamel"))
+	bin := first(opts.LamelBin, "lamel")
 	var changes []SetupChange
 	for _, agent := range requested {
 		config := configs[agent]
@@ -117,7 +120,6 @@ func (c hookConfig) install(agent, path, bin string, dry bool) (SetupChange, err
 			return change, err
 		}
 	}
-	doc := map[string]any{}
 	mode := os.FileMode(0600)
 	data, err := os.ReadFile(target)
 	switch {
@@ -126,24 +128,13 @@ func (c hookConfig) install(agent, path, bin string, dry bool) (SetupChange, err
 	case err != nil:
 		return change, err
 	default:
-		if !json.Valid(data) {
-			return change, errors.New("invalid JSON configuration")
-		}
-		d := json.NewDecoder(bytes.NewReader(data))
-		d.UseNumber()
-		if err := d.Decode(&doc); err != nil {
-			return change, err
-		}
-		if doc == nil {
-			return change, errors.New("configuration must be an object")
-		}
 		info, err := os.Stat(target)
 		if err != nil {
 			return change, err
 		}
 		mode = info.Mode().Perm()
 	}
-	changed, err := c.merge(doc, agent, bin)
+	formatted, changed, err := c.render(agent, bin, data, change.Action == "create")
 	if err != nil {
 		return change, err
 	}
@@ -153,11 +144,6 @@ func (c hookConfig) install(agent, path, bin string, dry bool) (SetupChange, err
 	if !dry && change.Action == "unchanged" {
 		return change, nil
 	}
-	formatted, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return change, err
-	}
-	formatted = append(formatted, '\n')
 	if dry {
 		change.Preview = string(formatted)
 		return change, nil
@@ -165,6 +151,35 @@ func (c hookConfig) install(agent, path, bin string, dry bool) (SetupChange, err
 	return change, replaceFile(target, formatted, mode)
 }
 
+func (c hookConfig) render(agent, bin string, data []byte, create bool) ([]byte, bool, error) {
+	if c.key == "" {
+		if !create && !bytes.Contains(data, []byte(extensionMarker)) {
+			return nil, false, errors.New("existing unmanaged extension/plugin file")
+		}
+		script := []byte(extensionScript(agent, bin))
+		return script, !bytes.Equal(data, script), nil
+	}
+	doc := map[string]any{}
+	if !create {
+		if !json.Valid(data) {
+			return nil, false, errors.New("invalid JSON configuration")
+		}
+		d := json.NewDecoder(bytes.NewReader(data))
+		d.UseNumber()
+		if err := d.Decode(&doc); err != nil {
+			return nil, false, err
+		}
+		if doc == nil {
+			return nil, false, errors.New("configuration must be an object")
+		}
+	}
+	changed, err := c.merge(doc, agent, commandBin(bin))
+	if err != nil {
+		return nil, false, err
+	}
+	formatted, err := json.MarshalIndent(doc, "", "  ")
+	return append(formatted, '\n'), changed, err
+}
 func (c hookConfig) merge(doc map[string]any, agent, bin string) (bool, error) {
 	changed := false
 	if agent == "cursor" {
