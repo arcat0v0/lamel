@@ -155,6 +155,41 @@ func (e *Engine) mergeNotes(ctx context.Context, cfg config.RepoConfig, local, r
 	return n, nil
 }
 
+func (e *Engine) isAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
+	_, _, err := e.repo.Runner().Run(ctx, e.repo.Dir(), nil, "merge-base", "--is-ancestor", ancestor, descendant)
+	var cmdErr *gitcli.CommandError
+	if errors.As(err, &cmdErr) && cmdErr.ExitCode == 1 {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (e *Engine) syncRef(ctx context.Context, res *SyncResult, cfg config.RepoConfig, ref, local, remote, tracking string) error {
+	if local != "" {
+		ahead, err := e.isAncestor(ctx, remote, local)
+		if err != nil || ahead {
+			return err
+		}
+		behind, err := e.isAncestor(ctx, local, remote)
+		if err != nil {
+			return err
+		}
+		if behind {
+			return publish(ctx, e.repo, ref, remote, local)
+		}
+	}
+	if ref == config.ConfigRef {
+		if err := e.mergeConfig(ctx, local, remote); err != nil {
+			return err
+		}
+		res.ConfigMerged = true
+		return nil
+	}
+	var err error
+	res.NotesMerged, err = e.mergeNotes(ctx, cfg, local, remote, tracking)
+	return err
+}
+
 func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 	res := &SyncResult{Remote: remoteName(opts.Remote)}
 	remoteFailure := func(err error) (*SyncResult, error) {
@@ -185,16 +220,8 @@ func (e *Engine) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error
 			return res, err
 		}
 		if remote != "" && remote != local {
-			if ref == config.ConfigRef {
-				if err = e.mergeConfig(ctx, local, remote); err != nil {
-					return res, err
-				}
-				res.ConfigMerged = true
-			} else {
-				res.NotesMerged, err = e.mergeNotes(ctx, cfg, local, remote, tracking)
-				if err != nil {
-					return res, err
-				}
+			if err = e.syncRef(ctx, res, cfg, ref, local, remote, tracking); err != nil {
+				return res, err
 			}
 		}
 		if ref == config.ConfigRef {
