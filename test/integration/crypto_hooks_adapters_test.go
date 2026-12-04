@@ -305,13 +305,39 @@ func chaSetup(t *testing.T, r chaRepo) {
 		"cursor":      {".cursor/hooks.json", []string{"afterFileEdit"}},
 		"gemini-cli":  {".gemini/settings.json", []string{"AfterTool"}},
 		"antigravity": {".gemini/config/hooks.json", []string{"PreToolUse", "PostToolUse"}},
+		"omp":         {extOmpPath, nil},
+		"pi":          {extPiPath, nil},
+		"opencode":    {extOpenCodePath, nil},
 	}
 	claudePath := filepath.Join(r.home, configs["claude-code"].path)
 	custom := `{"theme":"dark","hooks":{"PreToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"my-custom-hook"}]}]}}`
 	chaWrite(t, claudePath, custom, 0600)
-	if !json.Valid([]byte(r.cli("setup", "--dry-run", "--json"))) {
-		t.Fatal("invalid setup preview")
+	checkInstall := func(raw string) {
+		t.Helper()
+		var changes []struct {
+			Agent, Action string
+			Path          string `json:"config_path"`
+		}
+		if err := json.Unmarshal([]byte(raw), &changes); err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]bool{}
+		for _, change := range changes {
+			config, ok := configs[change.Agent]
+			want := "create"
+			if change.Agent == "claude-code" {
+				want = "update"
+			}
+			if !ok || seen[change.Agent] || change.Action != want || change.Path != filepath.Join(r.home, config.path) {
+				t.Fatalf("unexpected setup change %+v", change)
+			}
+			seen[change.Agent] = true
+		}
+		if len(seen) != len(configs) {
+			t.Fatalf("incomplete setup: %v", seen)
+		}
 	}
+	checkInstall(r.cli("setup", "--dry-run", "--json"))
 	for agent, config := range configs {
 		if agent == "claude-code" {
 			continue
@@ -323,10 +349,17 @@ func chaSetup(t *testing.T, r chaRepo) {
 	if chaRead(t, claudePath) != custom {
 		t.Fatal("dry-run modified Claude settings")
 	}
-	r.cli("setup", "--json")
+	checkInstall(r.cli("setup", "--json"))
 	snapshot := map[string]string{}
 	for agent, config := range configs {
 		body := chaRead(t, filepath.Join(r.home, config.path))
+		snapshot[agent] = body
+		if config.events == nil {
+			if !strings.Contains(body, "lamel-managed-v1") {
+				t.Errorf("%s script lacks managed marker", agent)
+			}
+			continue
+		}
 		var doc map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(body), &doc); err != nil {
 			t.Fatal(err)
@@ -357,7 +390,6 @@ func chaSetup(t *testing.T, r chaRepo) {
 				t.Fatal("lost existing Claude configuration")
 			}
 		}
-		snapshot[agent] = body
 	}
 	var changes []struct{ Agent, Action string }
 	if err := json.Unmarshal([]byte(r.cli("setup", "--json")), &changes); err != nil {
