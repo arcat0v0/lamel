@@ -1,0 +1,272 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (SemVer with v prefix, e.g. v0.1.0 or v0.1.0-rc.1)"
+        required: true
+        type: string
+      ref:
+        description: "Branch or commit SHA on main to release (ignored if tag already exists)"
+        required: false
+        default: "main"
+        type: string
+      draft:
+        description: "Create as Draft Release for review before publishing"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      commit_sha: ${{ steps.meta.outputs.commit_sha }}
+      build_date: ${{ steps.meta.outputs.build_date }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      tag_exists: ${{ steps.meta.outputs.tag_exists }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Validate version and target commit
+        id: meta
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RAW_VERSION: ${{ inputs.version }}
+          RAW_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+
+          VERSION="$(printf '%s' "$RAW_VERSION" | xargs)"
+          TARGET_REF="$(printf '%s' "$RAW_REF" | xargs)"
+          if [[ -z "$TARGET_REF" ]]; then
+            TARGET_REF="main"
+          fi
+
+          SEMVER_REGEX='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.[1-9][0-9]*)?$'
+          if [[ ! "$VERSION" =~ $SEMVER_REGEX ]]; then
+            echo "::error::Invalid version '$VERSION'. Expected SemVer like v0.1.0 or v0.1.0-rc.1."
+            exit 1
+          fi
+
+          EXISTING_TAGS="$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate --jq '.[].tag_name')"
+          if printf '%s\n' "$EXISTING_TAGS" | grep -Fxq "$VERSION"; then
+            echo "::error::Release '$VERSION' already exists (draft or published). Never overwrite releases."
+            exit 1
+          fi
+
+          git fetch --force origin main:refs/remotes/origin/main --tags
+
+          if git rev-parse -q --verify "refs/tags/${VERSION}" >/dev/null; then
+            TAG_EXISTS="true"
+            COMMIT_SHA="$(git rev-parse "refs/tags/${VERSION}^{commit}")"
+          else
+            TAG_EXISTS="false"
+            if git rev-parse -q --verify "refs/remotes/origin/${TARGET_REF}^{commit}" >/dev/null; then
+              COMMIT_SHA="$(git rev-parse "refs/remotes/origin/${TARGET_REF}^{commit}")"
+            else
+              COMMIT_SHA="$(git rev-parse "${TARGET_REF}^{commit}")"
+            fi
+          fi
+
+          if ! git merge-base --is-ancestor "$COMMIT_SHA" refs/remotes/origin/main; then
+            echo "::error::Commit $COMMIT_SHA is not reachable from origin/main."
+            exit 1
+          fi
+
+          PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+
+          BUILD_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+
+          {
+            echo "version=$VERSION"
+            echo "commit_sha=$COMMIT_SHA"
+            echo "build_date=$BUILD_DATE"
+            echo "prerelease=$PRERELEASE"
+            echo "tag_exists=$TAG_EXISTS"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Validated release $VERSION at $COMMIT_SHA (tag_exists=$TAG_EXISTS, prerelease=$PRERELEASE, build_date=$BUILD_DATE)"
+
+  test:
+    name: Verify (${{ matrix.os }})
+    needs: validate
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            race: "true"
+            bin: bin/lamel
+          - os: macos-latest
+            race: "true"
+            bin: bin/lamel
+          - os: windows-latest
+            race: "false"
+            bin: bin/lamel.exe
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.commit_sha }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Vet packages
+        shell: bash
+        run: go vet ./...
+
+      - name: Run full test suite
+        shell: bash
+        env:
+          ENABLE_RACE: ${{ matrix.race }}
+        run: |
+          if [[ "$ENABLE_RACE" == "true" ]]; then
+            go test -race -count=1 ./...
+          else
+            CGO_ENABLED=0 go test -count=1 ./...
+          fi
+
+      - name: Smoke test native release binary
+        shell: bash
+        env:
+          BIN_PATH: ${{ matrix.bin }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          COMMIT_SHA: ${{ needs.validate.outputs.commit_sha }}
+          BUILD_DATE: ${{ needs.validate.outputs.build_date }}
+        run: |
+          set -euo pipefail
+          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT_SHA} -X main.date=${BUILD_DATE}"
+          CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o "$BIN_PATH" ./cmd/lamel
+          OUT="$("./$BIN_PATH" version --json)"
+          echo "$OUT"
+          printf '%s' "$OUT" | grep -Fq "\"version\":\"${VERSION}\""
+          printf '%s' "$OUT" | grep -Fq "\"commit\":\"${COMMIT_SHA}\""
+          printf '%s' "$OUT" | grep -Fq "\"date\":\"${BUILD_DATE}\""
+
+  release:
+    name: Build & Publish Release
+    needs: [validate, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.commit_sha }}
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Cross-compile and package 6 platform archives
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          COMMIT_SHA: ${{ needs.validate.outputs.commit_sha }}
+          BUILD_DATE: ${{ needs.validate.outputs.build_date }}
+        run: |
+          set -euo pipefail
+          rm -rf dist stage
+          mkdir -p dist
+
+          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT_SHA} -X main.date=${BUILD_DATE}"
+          targets=(
+            "linux amd64 tar.gz"
+            "linux arm64 tar.gz"
+            "darwin amd64 tar.gz"
+            "darwin arm64 tar.gz"
+            "windows amd64 zip"
+            "windows arm64 zip"
+          )
+
+          for entry in "${targets[@]}"; do
+            read -r goos goarch format <<< "$entry"
+            bin="lamel"
+            if [[ "$goos" == "windows" ]]; then
+              bin="lamel.exe"
+            fi
+
+            work="stage/${goos}_${goarch}"
+            mkdir -p "$work"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "$LDFLAGS" -o "${work}/${bin}" ./cmd/lamel
+            cp README.md "${work}/README.md"
+            if [[ -f LICENSE ]]; then
+              cp LICENSE "${work}/LICENSE"
+            fi
+
+            archive="lamel_${VERSION}_${goos}_${goarch}.${format}"
+            if [[ "$format" == "tar.gz" ]]; then
+              (cd "$work" && tar -czf "../../dist/${archive}" *)
+            else
+              (cd "$work" && zip -q -r "../../dist/${archive}" *)
+            fi
+          done
+
+          (
+            cd dist
+            LC_ALL=C sha256sum lamel_* > checksums.txt
+            sha256sum -c checksums.txt
+          )
+          ls -la dist
+
+      - name: Create GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          COMMIT_SHA: ${{ needs.validate.outputs.commit_sha }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+          TAG_EXISTS: ${{ needs.validate.outputs.tag_exists }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$DRAFT" == "false" && "$TAG_EXISTS" == "false" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$VERSION" -m "Release $VERSION" "$COMMIT_SHA"
+            git push origin "refs/tags/${VERSION}"
+          fi
+
+          args=("$VERSION" dist/* --title "$VERSION" --generate-notes)
+          if [[ "$DRAFT" == "true" ]]; then
+            args+=(--draft)
+            if [[ "$TAG_EXISTS" == "true" ]]; then
+              args+=(--verify-tag)
+            else
+              args+=(--target "$COMMIT_SHA")
+            fi
+          else
+            args+=(--verify-tag)
+          fi
+
+          if [[ "$PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+
+          gh release create "${args[@]}"

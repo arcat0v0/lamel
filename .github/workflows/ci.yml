@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            race: "true"
+            bin: bin/lamel
+          - os: macos-latest
+            race: "true"
+            bin: bin/lamel
+          - os: windows-latest
+            race: "false"
+            bin: bin/lamel.exe
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Vet packages
+        shell: bash
+        run: go vet ./...
+
+      - name: Run tests
+        shell: bash
+        env:
+          ENABLE_RACE: ${{ matrix.race }}
+        run: |
+          if [[ "$ENABLE_RACE" == "true" ]]; then
+            go test -race -count=1 ./...
+          else
+            CGO_ENABLED=0 go test -count=1 ./...
+          fi
+
+      - name: Build binary smoke check
+        shell: bash
+        env:
+          BIN_PATH: ${{ matrix.bin }}
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o "$BIN_PATH" ./cmd/lamel
+          "./$BIN_PATH" version --json
