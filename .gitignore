@@ -1,0 +1,8 @@
+/bin/
+/dist/
+/lamel
+/lamel.exe
+coverage.out
+.DS_Store
+.dev-secret
+*.agekey
