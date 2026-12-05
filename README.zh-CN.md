@@ -26,15 +26,16 @@
 
 ---
 
-`lamel`（词源 *lamella*，意为薄地质岩层）是一款零摩擦、纯 Go 编写的 CLI 工具，用于记录每一行代码是由哪个 AI Agent 与模型编写或修改的，在 Git 重写与合并过程中完整保留叠层修改溯源，并将所有记录原生存储在 Git Notes（`refs/notes/lamel`）中，对源码文件零污染。
+`lamel`（源自 *lamella*，意为薄叠层/层片，呼应一层层叠加的修改历史）是一款无侵入的命令行工具，用于追踪每一行代码的 AI 生成与演进归属。即便经历 Rebase、Squash 或 PR 合并，逐层叠加的修改历史依然完整保留；所有元数据原生存储于 Git Notes（`refs/notes/lamel`），对源码与仓库结构零污染。
 
 ## 核心特性
 
-- **零工作流摩擦**：绝不强制使用 `git worktree`，不封装也不劫持 `git` 命令；所有 Hook 均采用严格的 fail-open（故障放行）策略——出错时仅向 `stderr` 输出警告并返回退出码 `0`，永不阻塞 `git commit` 或 `git push`。
-- **显式三态归属模型**：严格区分 `ai`（必填 `agent` 与 `model`）、显式 `human` 以及 `unknown`，不依赖提交信息启发式解析，拒绝猜测。
-- **Git 原生紧凑存储**：通过去重主体表、合并连续行区间与整文件简写，将归属数据紧凑地存储在 `refs/notes/lamel` 中（零代码合并冲突，同时兼容 SHA-1 与 SHA-256 仓库）。
-- **全历史高保真追踪**：在 `git commit --amend`、`git rebase`、交互式 `squash`/`fixup`、部分暂存（`git add -p`）、关联 worktree 以及远端 PR 的 `Squash & Merge` / `Rebase & Merge` 场景下，完整保留并叠层记录代码归属。
-- **按需启用加密**：支持按仓库粒度启用 `age` 多接收方加密，团队公钥存放在隐藏 Git Ref（`refs/notes/lamel-config`）中，不在仓库根目录新增任何配置文件。
+- **行级归属与叠层溯源**：精准定位当前每一行出自哪个 Agent 与模型（`lamel blame`），并可按时间线回溯单行代码历经的多轮 AI 或人工修改（`lamel history`）；归属数据直接捕获自真实编辑事件，不依赖提交信息推断。
+- **主流 Agent 一键接入**：执行一次 `lamel setup` 即可接入 Claude Code、Codex CLI、Cursor、OpenCode、Gemini CLI 等主流工具，亦可通过通用接口对接自定义脚本与编辑器。
+- **无侵入融入现有工作流**：不封装、不代理 `git` 命令，完全保留原有的编码、提交与推送习惯；所有钩子均采用故障放行机制，绝不阻塞 `git commit` 与 `git push`。
+- **历史重写与合并零丢失**：无论是本地 `commit --amend`、交互式 `rebase`/`squash`、`git add -p` 部分暂存，还是远端 PR 的 `Squash & Merge` / `Rebase & Merge`，历次修改归属均会自动叠层保留。
+- **零仓库污染，Git 原生同步**：不改动业务源码，不在仓库根目录生成额外配置文件，零代码合并冲突；无需外部服务，所有记录通过 `refs/notes/lamel` 随仓库原生同步。
+- **面向公开仓库的可选加密**：支持按仓库启用 `age` 多接收方加密，仅持有密钥的团队成员与授权 CI 可解密查阅，避免在开源仓库中暴露内部 AI 使用信息。
 
 ---
 

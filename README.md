@@ -26,15 +26,16 @@
 
 ---
 
-`lamel` (from *lamella*, thin geological strata) is a zero-friction, pure-Go CLI that records which AI agent and model wrote or edited each line of code, preserves stacked provenance across Git rewrites and merges, and stores everything natively in Git Notes (`refs/notes/lamel`) with zero source-file pollution.
+`lamel` (from *lamella*, thin layers — echoing stacked layers of edits) is a non-intrusive CLI for tracking AI authorship and code evolution at the line level. Even across rebases, squashes, and PR merges, stacked modification history remains intact — stored natively in Git Notes (`refs/notes/lamel`) with zero pollution to your source files or repository layout.
 
 ## Highlights
 
-- **Zero workflow friction**: Never forces `git worktree`, never wraps or shadows `git`, and runs strict fail-open hooks that warn on `stderr` and exit `0` so `git commit` and `git push` are never blocked.
-- **Explicit three-state attribution**: Strictly separates `ai` (`agent` + `model` required), explicit `human`, and `unknown` — no commit-message heuristics or guesswork.
-- **Git-native compact storage**: Deduplicated actor tables, merged line ranges, and whole-file shorthand stored in `refs/notes/lamel` (zero code merge conflicts; compatible with both SHA-1 and SHA-256 repositories).
-- **Full history fidelity**: Preserves and stacks attribution across `git commit --amend`, `git rebase`, interactive `squash`/`fixup`, partial staging (`git add -p`), linked worktrees, and remote PR `Squash & Merge` / `Rebase & Merge`.
-- **Opt-in encryption**: Optional per-repository `age` multi-recipient encryption with team public keys stored in a hidden Git ref (`refs/notes/lamel-config`) — no extra dotfiles in the repository root.
+- **Line-level attribution & stacked provenance**: Inspect which AI agent and model wrote any line (`lamel blame`), and trace every AI or human revision a line has undergone over time (`lamel history`) — captured directly from file-edit events rather than commit-message heuristics.
+- **Turnkey Coding Agent integration**: A single `lamel setup` wires up Claude Code, Codex CLI, Cursor, OpenCode, Gemini CLI, and more, alongside a generic CLI interface for custom editors and scripts.
+- **Non-intrusive Git workflow**: Never wraps or aliases `git`. Keep your normal staging, commit, and push habits — background hooks fail open by design and never block `git commit` or `git push`.
+- **Preserved across rewrites & PR merges**: Automatically composes and retains modification stacks through `commit --amend`, interactive `rebase`/`squash`, partial staging (`git add -p`), and remote `Squash & Merge` / `Rebase & Merge`.
+- **Zero repo clutter, 100% Git-native**: No source-code annotations, no extra dotfiles in the repository root, no merge conflicts, and no external servers — attribution syncs natively via `refs/notes/lamel`.
+- **Optional encryption for public repos**: Per-repository `age` multi-recipient encryption keeps AI usage metadata readable only by teammates and authorized CI in open-source repositories.
 
 ---
 
