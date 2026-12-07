@@ -35,6 +35,7 @@ type Actor struct {
 	TaskID    string    `json:"task_id,omitempty"`
 	Summary   string    `json:"summary,omitempty"`
 	Timestamp time.Time `json:"ts,omitzero"`
+	Inferred  bool      `json:"inferred,omitempty"`
 }
 
 func (a Actor) Validate() error {
@@ -64,6 +65,10 @@ func (a Actor) CanonicalKey() string {
 	if !a.Timestamp.IsZero() {
 		ts = a.Timestamp.UTC().Format(time.RFC3339Nano)
 	}
+	var inferred string
+	if a.Inferred {
+		inferred = "1"
+	}
 	return strings.Join([]string{
 		string(a.Kind),
 		a.Agent,
@@ -74,6 +79,7 @@ func (a Actor) CanonicalKey() string {
 		a.TaskID,
 		a.Summary,
 		ts,
+		inferred,
 	}, "\x00")
 }
 

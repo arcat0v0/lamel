@@ -45,10 +45,14 @@ func (a *App) setup(_ context.Context, args []string) error {
 }
 
 func label(kind attribution.Kind, actor *attribution.Actor) string {
+	base := string(kind)
 	if kind == attribution.KindAI && actor != nil {
-		return "ai:" + actor.Agent + "/" + actor.Model
+		base = "ai:" + actor.Agent + "/" + actor.Model
 	}
-	return string(kind)
+	if actor != nil && actor.Inferred {
+		return base + " (inferred)"
+	}
+	return base
 }
 
 func (a *App) blame(ctx context.Context, args []string) error {

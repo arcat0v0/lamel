@@ -197,3 +197,68 @@ func (t *Tracker) record(ctx context.Context, input string, actor *attribution.A
 	}
 	return slot.save(state, disk, stacks)
 }
+
+func (t *Tracker) SeedInferredFile(ctx context.Context, relPath string, disk []byte, inferred *attribution.NoteDoc, fillUnknown bool) (bool, error) {
+	path := attribution.NormalizePath(relPath)
+	if path == "" || inferred == nil {
+		return false, nil
+	}
+	infFile, ok := inferred.Files[path]
+	if !ok || infFile.IsEmpty() {
+		return false, nil
+	}
+	root, err := t.stateRoot(ctx)
+	if err != nil {
+		return false, err
+	}
+	slot := newSlot(root, path)
+	unlock, err := t.lock(ctx, slot)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	state, baseline, err := slot.load()
+	if err != nil {
+		return false, err
+	}
+	if state != nil && !fillUnknown {
+		return false, nil
+	}
+
+	lines := attribution.SplitLines(disk)
+	infStacks := infFile.Expand(len(lines))
+	var stacks [][]string
+	if state == nil {
+		state = &FileState{Version: attribution.SchemaVersion, Path: path, Actors: make(map[string]attribution.Actor)}
+		stacks = make([][]string, len(lines))
+	} else {
+		oldLines := attribution.SplitLines(baseline)
+		stacks = attribution.ProjectUntracked(oldLines, lines, state.File.Expand(len(oldLines)))
+	}
+
+	doc := state.document()
+	changed := false
+	for i := range lines {
+		if len(stacks[i]) > 0 || i >= len(infStacks) || len(infStacks[i]) == 0 {
+			continue
+		}
+		var mapped []string
+		for _, oldID := range infStacks[i] {
+			actor, exists := inferred.Actors[oldID]
+			if !exists {
+				continue
+			}
+			mapped = append(mapped, doc.PutActor(actor))
+		}
+		if len(mapped) > 0 {
+			stacks[i] = mapped
+			changed = true
+		}
+	}
+	if !changed {
+		return false, nil
+	}
+	state.Actors = doc.Actors
+	return true, slot.save(state, disk, stacks)
+}

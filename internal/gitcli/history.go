@@ -114,6 +114,91 @@ func (r *Repo) RevList(ctx context.Context, revRange string) ([]string, error) {
 	return strings.Fields(s), err
 }
 
+func (r *Repo) RevListFirstParent(ctx context.Context, revRange string, limit int) ([]string, error) {
+	args := []string{"rev-list", "--first-parent", "--reverse"}
+	if limit > 0 {
+		args = append(args, "-n", strconv.Itoa(limit))
+	}
+	if strings.TrimSpace(revRange) == "" {
+		revRange = "HEAD"
+	}
+	args = append(args, revRange, "--")
+	s, err := r.line(ctx, args...)
+	if exitCode(err, 128) && revRange == "HEAD" {
+		// Unborn HEAD (empty repository with no commits yet).
+		if _, ok, _ := r.ResolveRef(ctx, "HEAD"); !ok {
+			return nil, nil
+		}
+	}
+	return strings.Fields(s), err
+}
+
+func (r *Repo) WorktreeRoots(ctx context.Context) ([]string, error) {
+	out, err := r.run(ctx, nil, "worktree", "list", "--porcelain")
+	if err != nil {
+		top, topErr := r.TopLevel(ctx)
+		if topErr != nil {
+			return nil, err
+		}
+		return []string{top}, nil
+	}
+	var roots []string
+	seen := make(map[string]bool)
+	for raw := range strings.SplitSeq(string(out), "\n") {
+		line := strings.TrimSuffix(raw, "\r")
+		if path, ok := strings.CutPrefix(line, "worktree "); ok {
+			path = strings.TrimSpace(path)
+			if path != "" && !seen[path] {
+				seen[path] = true
+				roots = append(roots, path)
+			}
+		}
+	}
+	if len(roots) == 0 {
+		if top, err := r.TopLevel(ctx); err == nil && top != "" {
+			roots = append(roots, top)
+		}
+	}
+	return roots, nil
+}
+
+type DirtyFile struct {
+	Path      string
+	Untracked bool
+}
+
+func (r *Repo) DirtyFiles(ctx context.Context) ([]DirtyFile, error) {
+	out, err := r.run(ctx, nil, "status", "--porcelain=v1", "-z", "-uall")
+	if err != nil {
+		return nil, err
+	}
+	var files []DirtyFile
+	fields := nulFields(out)
+	for i := 0; i < len(fields); i++ {
+		entry := fields[i]
+		if len(entry) < 4 {
+			continue
+		}
+		x, y := entry[0], entry[1]
+		path := entry[3:]
+		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
+			// In -z porcelain v1, rename/copy is followed by the original path NUL-entry.
+			i++
+		}
+		if x == '!' && y == '!' {
+			continue
+		}
+		if y == 'D' || (x == 'D' && y == ' ') {
+			continue
+		}
+		files = append(files, DirtyFile{
+			Path:      filepath.ToSlash(path),
+			Untracked: x == '?' && y == '?',
+		})
+	}
+	return files, nil
+}
+
 func (r *Repo) LogFollow(ctx context.Context, rev, relPath string) ([]LogEntry, error) {
 	args := []string{"--literal-pathspecs", "log", "--follow", "--no-show-signature", "--name-status", "-M", "-z", "--format=%x00%P%x00" + metaFormat}
 	if rev != "" {
