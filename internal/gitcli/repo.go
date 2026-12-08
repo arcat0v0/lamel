@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -75,6 +76,40 @@ func NewRepo(dir string, runner Runner) *Repo {
 func (r *Repo) Dir() string { return r.dir }
 
 func (r *Repo) Runner() Runner { return r.runner }
+
+func (r *Repo) withEnv(extra ...string) *Repo {
+	var base ExecRunner
+	switch runner := r.runner.(type) {
+	case *ExecRunner:
+		base = *runner
+	case ExecRunner:
+		base = runner
+	default:
+		return r
+	}
+	env := base.Env
+	if len(env) == 0 {
+		env = os.Environ()
+	}
+	overrides := make(map[string]string, len(extra))
+	for _, kv := range extra {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			overrides[k] = kv
+		}
+	}
+	merged := make([]string, 0, len(env)+len(extra))
+	for _, kv := range env {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			if _, replaced := overrides[k]; replaced {
+				continue
+			}
+		}
+		merged = append(merged, kv)
+	}
+	merged = append(merged, extra...)
+	base.Env = merged
+	return &Repo{dir: r.dir, runner: &base}
+}
 
 func (r *Repo) run(ctx context.Context, data []byte, args ...string) ([]byte, error) {
 	out, _, err := r.runner.Run(ctx, r.dir, data, args...)

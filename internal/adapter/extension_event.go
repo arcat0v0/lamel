@@ -132,7 +132,12 @@ func extensionProtocol(name string) protocol {
 				}
 			}
 		}
-		e := &CheckpointEvent{Phase: phase, CWD: p.text("cwd"), WorkspaceRoots: p.strings("workspace_roots")}
+		e := &CheckpointEvent{
+			Phase:          phase,
+			CWD:            p.text("cwd"),
+			CallID:         p.text("tool_call_id", "toolCallId", "call_id", "callID", "id"),
+			WorkspaceRoots: p.strings("workspace_roots"),
+		}
 		if e.WorkspaceRoots == nil {
 			e.WorkspaceRoots = p.strings("workspaceRoots")
 		}
@@ -154,16 +159,22 @@ func extensionProtocol(name string) protocol {
 		} else if len(e.Files) == 1 {
 			e.Files[0].Edits = input.edits()
 		}
-		switch strings.ToLower(tool) {
+		lowerTool := strings.ToLower(strings.TrimSpace(tool))
+		switch lowerTool {
 		case "write", "edit", "patch", "apply_patch", "multiedit":
+			e.Skip = len(e.Files) == 0
 		case "hashline_edit":
-			e.Skip = name != "omp"
+			e.Skip = name != "omp" || len(e.Files) == 0
 		case "ast_edit":
-			e.Skip = name == "opencode"
+			e.Skip = name == "opencode" || len(e.Files) == 0
 		default:
-			e.Skip = true
+			if lowerTool == "" || isReadOnlyTool(lowerTool) {
+				e.Skip = true
+			} else if len(e.Files) == 0 {
+				e.WorkspaceDiff = true
+			}
 		}
-		e.Skip = e.Skip || len(e.Files) == 0 || phase == PhasePost && p.failed()
+		e.Skip = e.Skip || phase == PhasePost && p.failed()
 		return e, nil
 	}}
 }

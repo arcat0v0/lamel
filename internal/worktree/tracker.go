@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -139,6 +140,58 @@ func (t *Tracker) RecordPost(ctx context.Context, path string, actor attribution
 		return err
 	}
 	return t.record(ctx, path, &actor, edits)
+}
+
+func (t *Tracker) RecordPostWithPreBytes(ctx context.Context, input string, preBytes []byte, actor attribution.Actor) error {
+	if err := actor.Validate(); err != nil {
+		return err
+	}
+	path, abs, inside, err := t.ResolveRepoPath(ctx, input)
+	if err != nil || !inside {
+		return err
+	}
+	root, err := t.stateRoot(ctx)
+	if err != nil {
+		return err
+	}
+	slot := newSlot(root, path)
+	unlock, err := t.lock(ctx, slot)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	disk, err := os.ReadFile(abs)
+	if errors.Is(err, os.ErrNotExist) {
+		return slot.clear()
+	} else if err != nil {
+		return err
+	}
+	state, baseline, err := slot.load()
+	if err != nil {
+		return err
+	}
+	if state == nil {
+		baseline, _, err = t.repo.ShowFileAtRev(ctx, "HEAD", path)
+		if err != nil {
+			return err
+		}
+		state = &FileState{Version: attribution.SchemaVersion, Path: path, Actors: make(map[string]attribution.Actor)}
+	}
+	oldLines := attribution.SplitLines(baseline)
+	preLines := attribution.SplitLines(preBytes)
+	preStacks := state.File.Expand(len(oldLines))
+	if !bytes.Equal(baseline, preBytes) {
+		preStacks = attribution.ProjectUntracked(oldLines, preLines, preStacks)
+	}
+	lines := attribution.SplitLines(disk)
+	id := ""
+	if actor.Kind != attribution.KindUnknown {
+		doc := state.document()
+		id = doc.PutActor(actor)
+		state.Actors = doc.Actors
+	}
+	stacks := attribution.ProjectAttributed(preLines, lines, preStacks, id)
+	return slot.save(state, disk, stacks)
 }
 
 func (t *Tracker) record(ctx context.Context, input string, actor *attribution.Actor, edits []attribution.TextEdit) error {

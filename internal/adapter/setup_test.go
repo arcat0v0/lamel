@@ -21,11 +21,11 @@ func TestInstallHooks(t *testing.T) {
 		name, path, key, matcher string
 		events                   []string
 	}{
-		{"claude-code", ".claude/settings.json", "hooks", "Edit|Write|MultiEdit", []string{"PreToolUse", "PostToolUse"}},
+		{"claude-code", ".claude/settings.json", "hooks", "", []string{"PreToolUse", "PostToolUse"}},
 		{"codex-cli", ".codex/hooks.json", "hooks", "", []string{"PreToolUse", "PostToolUse", "Stop"}},
 		{"cursor", ".cursor/hooks.json", "hooks", "", []string{"afterFileEdit"}},
-		{"gemini-cli", ".gemini/settings.json", "hooks", "write_file|replace", []string{"AfterTool"}},
-		{"antigravity", ".gemini/config/hooks.json", "lamel", "write_file|edit_file", []string{"PreToolUse", "PostToolUse"}},
+		{"gemini-cli", ".gemini/settings.json", "hooks", "", []string{"BeforeTool", "AfterTool"}},
+		{"antigravity", ".gemini/config/hooks.json", "lamel", "*", []string{"PreToolUse", "PostToolUse"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -91,7 +91,7 @@ func TestInstallHooks(t *testing.T) {
 					}
 				}
 				phase := "post"
-				if event == "PreToolUse" {
+				if event == "PreToolUse" || event == "BeforeTool" {
 					phase = "pre"
 				}
 				if hook["command"] != "custom record --adapter "+c.name+" --phase "+phase {
@@ -123,6 +123,17 @@ func TestInstallHooks(t *testing.T) {
 		if err != nil || c.Action != "create" || !strings.Contains(string(data), needle) {
 			t.Fatal(c, err)
 		}
+	}
+	upgradeHome := t.TempDir()
+	agPath := filepath.Join(upgradeHome, ".gemini", "config", "hooks.json")
+	fixture(t, agPath, `{"lamel":{"PreToolUse":[{"matcher":"write_file|edit_file","hooks":[{"type":"command","command":"lamel record --adapter antigravity --phase pre"}]}],"PostToolUse":[{"matcher":"write_file|edit_file","hooks":[{"type":"command","command":"lamel record --adapter antigravity --phase post"}]}]}}`)
+	upChanges, err := InstallHooks(SetupOptions{HomeDir: upgradeHome, Agents: []string{"antigravity"}})
+	if err != nil || len(upChanges) != 1 || upChanges[0].Action != "update" {
+		t.Fatalf("upgrade failed: %+v %v", upChanges, err)
+	}
+	raw, err := os.ReadFile(agPath)
+	if err != nil || strings.Contains(string(raw), "write_file|edit_file") || !strings.Contains(string(raw), `"matcher": "*"`) {
+		t.Fatalf("expected matcher upgrade in-place, got: %s %v", string(raw), err)
 	}
 }
 
@@ -261,7 +272,7 @@ if (agent === "opencode") {
  await before({...event,tool:"read"});
  await after({...event,tool:"read",result});
  assert.deepEqual(calls.map(call=>call.args.at(-1)),["pre","post"]);
- const payload = {tool_name:"write",tool_input:event.input,session_id:"s",model:"a/b",cwd:"project-dir"};
+ const payload = {tool_name:"write",call_id:"tool-id",tool_input:event.input,session_id:"s",model:"a/b",cwd:"project-dir"};
  assert.deepEqual(calls[0].data,payload);
  assert.deepEqual(calls[1].data,{...payload,metadata:result.metadata});
  calls.length = 0;
@@ -281,10 +292,17 @@ if (agent === "opencode") {
    await hooks["tool.execute.before"](input,{});
    assert.equal(calls.pop().data.model,want);
  }
- for (const tool of ["read","grep","bash","ast_edit","hashline_edit"]) {
+ for (const tool of ["read","grep","ast_edit","hashline_edit"]) {
    const ignored={...input,tool};
    await hooks["tool.execute.before"](ignored,{});
    await hooks["tool.execute.after"](ignored,{});
+ }
+ for (const tool of ["bash","mcp__fs__write"]) {
+   const before=calls.length;
+   const tracked={...input,tool};
+   await hooks["tool.execute.before"](tracked,{});
+   await hooks["tool.execute.after"](tracked,{});
+   assert.equal(calls.splice(before).length,2,tool);
  }
 } else {
  const hooks={};
@@ -294,12 +312,12 @@ if (agent === "opencode") {
  ctx.model={provider:"p",id:"m"};
  await hooks.tool_result({toolCallId:"id"},ctx);
  await hooks.tool_result({toolCallId:"id",isError:true},ctx);
- for (const toolName of ["read","grep","bash","AST_EDIT","HASHLINE_EDIT"]) {
+ for (const toolName of ["read","grep","bash","mcp__fs__write","AST_EDIT","HASHLINE_EDIT"]) {
    const before=calls.length;
    await hooks.tool_call({toolCallId:"extra",toolName,input:{path:"f"}},ctx);
    await hooks.tool_result({toolCallId:"extra"},ctx);
-   const editable=toolName==="AST_EDIT" || (toolName==="HASHLINE_EDIT" && agent==="omp");
-   assert.equal(calls.splice(before).length,editable ? 2 : 0,toolName);
+   const tracked=toolName==="bash" || toolName==="mcp__fs__write" || toolName==="AST_EDIT" || (toolName==="HASHLINE_EDIT" && agent==="omp");
+   assert.equal(calls.splice(before).length,tracked ? 2 : 0,toolName);
  }
 }
 assert.equal(calls.length,2);

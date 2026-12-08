@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -175,4 +176,50 @@ func (r *Repo) WriteRefBlob(ctx context.Context, ref, name string, data []byte, 
 
 func (r *Repo) ShowFileAtRev(ctx context.Context, rev, relPath string) ([]byte, bool, error) {
 	return r.ReadRefBlob(ctx, rev, relPath)
+}
+
+func (r *Repo) CaptureWorktreeTree(ctx context.Context) (string, error) {
+	top, err := r.TopLevel(ctx)
+	if err != nil {
+		return "", err
+	}
+	tmpDir, err := os.MkdirTemp("", "lamel-idx-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmpDir)
+	idx := filepath.Join(tmpDir, "index")
+	isolated := (&Repo{dir: top, runner: r.runner}).withEnv("GIT_INDEX_FILE=" + idx)
+	if err := isolated.command(ctx, "add", "-A", "--", "."); err != nil {
+		return "", err
+	}
+	tree, err := isolated.objectID(ctx, nil, "write-tree")
+	if err != nil {
+		return "", err
+	}
+	if !validOID(tree) {
+		return "", fmt.Errorf("invalid tree oid %q", tree)
+	}
+	return tree, nil
+}
+
+func (r *Repo) DiffTreePaths(ctx context.Context, preTree, postTree string) ([]string, error) {
+	if preTree == "" || postTree == "" || preTree == postTree {
+		return nil, nil
+	}
+	out, err := r.run(ctx, nil, "diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=AMD", preTree, postTree)
+	if err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	raw := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	paths := make([]string, 0, len(raw))
+	for _, p := range raw {
+		if p != "" {
+			paths = append(paths, filepath.ToSlash(p))
+		}
+	}
+	return paths, nil
 }

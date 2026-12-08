@@ -32,6 +32,9 @@ func (t toolInput) textEdits() []TextEdit {
 type toolEvent struct {
 	Model      string
 	SessionID  string `json:"session_id"`
+	ToolUseID  string `json:"tool_use_id"`
+	CallID     string `json:"call_id"`
+	ToolCallID string `json:"tool_call_id"`
 	CWD        string
 	Event      string    `json:"hook_event_name"`
 	Tool       string    `json:"tool_name"`
@@ -40,9 +43,22 @@ type toolEvent struct {
 }
 
 func (p toolEvent) fileEvent(phase Phase, model string, tools ...string) *CheckpointEvent {
-	e := &CheckpointEvent{Phase: phase, CWD: p.CWD, Actor: attribution.Actor{Model: model, SessionID: p.SessionID}}
+	e := &CheckpointEvent{
+		Phase:  phase,
+		CWD:    p.CWD,
+		CallID: first(p.ToolUseID, p.CallID, p.ToolCallID),
+		Actor:  attribution.Actor{Model: model, SessionID: p.SessionID},
+	}
 	e.addFile(p.Input.FilePath, p.Input.textEdits())
-	e.Skip = len(e.Files) == 0 || !slices.Contains(tools, strings.ToLower(p.Tool))
+	tool := strings.ToLower(strings.TrimSpace(p.Tool))
+	switch {
+	case slices.Contains(tools, tool):
+		e.Skip = len(e.Files) == 0
+	case tool != "" && !isReadOnlyTool(tool):
+		e.WorkspaceDiff = true
+	default:
+		e.Skip = true
+	}
 	return e
 }
 func parseClaude(in ParseInput) (*CheckpointEvent, error) {
@@ -58,7 +74,7 @@ func parseGemini(in ParseInput) (*CheckpointEvent, error) {
 	if err := decode(in.Stdin, &p); err != nil {
 		return nil, err
 	}
-	return p.fileEvent(PhasePost, transcriptFallback(p.Model, p.Transcript, in.env("GEMINI_MODEL")), "write_file", "replace"), nil
+	return p.fileEvent(eventPhase(in.Phase, p.Event), transcriptFallback(p.Model, p.Transcript, in.env("GEMINI_MODEL")), "write_file", "replace"), nil
 }
 func parseCodex(in ParseInput) (*CheckpointEvent, error) {
 	var p struct {
@@ -81,7 +97,12 @@ func parseCodex(in ParseInput) (*CheckpointEvent, error) {
 	if model == "" {
 		model = first(codexConfigModel(in.HomeDir), in.env("CODEX_MODEL"), in.env("OPENAI_MODEL"))
 	}
-	e := &CheckpointEvent{Phase: eventPhase(in.Phase, first(p.Event, p.Type)), CWD: p.CWD, Actor: attribution.Actor{Model: model, SessionID: first(p.SessionID, p.ThreadID)}}
+	e := &CheckpointEvent{
+		Phase:  eventPhase(in.Phase, first(p.Event, p.Type)),
+		CWD:    p.CWD,
+		CallID: first(p.ToolUseID, p.CallID, p.ToolCallID),
+		Actor:  attribution.Actor{Model: model, SessionID: first(p.SessionID, p.ThreadID)},
+	}
 	e.addFile(p.FilePath, nil)
 	e.addFile(p.Path, nil)
 	for _, path := range p.Files {
@@ -91,6 +112,12 @@ func parseCodex(in ParseInput) (*CheckpointEvent, error) {
 	e.addFile(inputPath, p.Input.textEdits())
 	for _, patch := range []string{p.Input.Input, p.Input.Patch, p.Input.Command} {
 		e.addPatch(patch)
+	}
+	if len(e.Files) == 0 {
+		tool := strings.TrimSpace(p.Tool)
+		if tool != "" && !isReadOnlyTool(tool) {
+			e.WorkspaceDiff = true
+		}
 	}
 	if e.Phase == PhasePost {
 		switch response := p.Response.(type) {
@@ -144,7 +171,9 @@ func parseAntigravity(in ParseInput) (*CheckpointEvent, error) {
 		Event          string   `json:"hookEventName"`
 		CWD            string
 		Error          string
+		ToolCallID     string `json:"toolCallId"`
 		ToolCall       struct {
+			ID   string
 			Name string
 			Args struct {
 				Path       string
@@ -158,7 +187,13 @@ func parseAntigravity(in ParseInput) (*CheckpointEvent, error) {
 		return nil, err
 	}
 	summary := []rune(p.LastUserInput)
-	e := &CheckpointEvent{Phase: eventPhase(in.Phase, p.Event), CWD: p.CWD, WorkspaceRoots: p.WorkspacePaths, Actor: attribution.Actor{SessionID: p.ConversationID, Model: first(p.ModelName, in.env("ANTIGRAVITY_MODEL")), Summary: string(summary[:min(200, len(summary))])}}
+	e := &CheckpointEvent{
+		Phase:          eventPhase(in.Phase, p.Event),
+		CWD:            p.CWD,
+		CallID:         first(p.ToolCall.ID, p.ToolCallID),
+		WorkspaceRoots: p.WorkspacePaths,
+		Actor:          attribution.Actor{SessionID: p.ConversationID, Model: first(p.ModelName, in.env("ANTIGRAVITY_MODEL")), Summary: string(summary[:min(200, len(summary))])},
+	}
 	args := p.ToolCall.Args
 	var edits []TextEdit
 	for _, edit := range args.Edits {
@@ -168,6 +203,17 @@ func parseAntigravity(in ParseInput) (*CheckpointEvent, error) {
 		edits = []TextEdit{{args.Target, args.Replacement}}
 	}
 	e.addFile(first(args.Path, args.TargetFile), edits)
-	e.Skip = len(e.Files) == 0 || (e.Phase == PhasePost && p.Error != "") || !slices.Contains([]string{"write_file", "edit_file", "replace_file_content", "multi_replace_file_content"}, strings.ToLower(p.ToolCall.Name))
+	tool := strings.ToLower(strings.TrimSpace(p.ToolCall.Name))
+	switch {
+	case slices.Contains([]string{"write_file", "edit_file", "replace_file_content", "multi_replace_file_content"}, tool):
+		e.Skip = len(e.Files) == 0
+	case tool != "" && !isReadOnlyTool(tool):
+		e.WorkspaceDiff = true
+	default:
+		e.Skip = true
+	}
+	if e.Phase == PhasePost && p.Error != "" {
+		e.Skip = true
+	}
 	return e, nil
 }

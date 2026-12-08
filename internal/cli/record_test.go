@@ -87,3 +87,110 @@ func TestPrivateKeyRedaction(t *testing.T) {
 		t.Fatal("invalid public output")
 	}
 }
+
+func TestWorkspaceDiffExecAndMCPAttribution(t *testing.T) {
+	f := isolated(t)
+	f.repo()
+	root := f.dir
+	f.git("config", "lamel.enabled", "true")
+	existing := filepath.Join(root, "existing.rs")
+	if err := os.WriteFile(existing, []byte("line1\nline2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.git("add", "existing.rs")
+	f.git("commit", "-m", "base")
+
+	// Human edits line3 before Codex exec runs (no hook fired).
+	if err := os.WriteFile(existing, []byte("line1\nline2\nhuman3\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sendHook := func(adapterName, phase string, payload map[string]any) {
+		t.Helper()
+		data, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.app.WithStdin(bytes.NewReader(data))
+		f.run(0, "record", "--adapter", adapterName, "--phase", phase)
+	}
+
+	// 1. Codex CLI uses shell exec to create a new file, append to existing.rs, and write a binary file.
+	sendHook("codex-cli", "pre", map[string]any{
+		"hook_event_name": "PreToolUse",
+		"session_id":      "codex-s1",
+		"tool_use_id":     "call-1",
+		"cwd":             root,
+		"model":           "gpt-6.2-sol",
+		"tool_name":       "exec",
+		"tool_input":      map[string]any{"command": "cat > created.rs ..."},
+	})
+	if err := os.WriteFile(filepath.Join(root, "created.rs"), []byte("pub fn from_gpt() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existing, []byte("line1\nline2\nhuman3\ngpt4\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "blob.bin"), []byte{0x89, 'P', 'N', 'G', 0x00, 0x01}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sendHook("codex-cli", "post", map[string]any{
+		"hook_event_name": "PostToolUse",
+		"session_id":      "codex-s1",
+		"tool_use_id":     "call-1",
+		"cwd":             root,
+		"model":           "gpt-6.2-sol",
+		"tool_name":       "exec",
+		"tool_input":      map[string]any{"command": "cat > created.rs ..."},
+		"tool_response":   "Exit code: 0\nOutput:\n",
+	})
+
+	// 2. Claude Code uses an MCP tool to append line5 to existing.rs.
+	sendHook("claude-code", "pre", map[string]any{
+		"hook_event_name": "PreToolUse",
+		"session_id":      "claude-s1",
+		"tool_use_id":     "mcp-call-1",
+		"cwd":             root,
+		"model":           "claude-sonnet-4",
+		"tool_name":       "mcp__filesystem__write_file",
+		"tool_input":      map[string]any{"uri": "file:///existing.rs"},
+	})
+	if err := os.WriteFile(existing, []byte("line1\nline2\nhuman3\ngpt4\nclaude_mcp5\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sendHook("claude-code", "post", map[string]any{
+		"hook_event_name": "PostToolUse",
+		"session_id":      "claude-s1",
+		"tool_use_id":     "mcp-call-1",
+		"cwd":             root,
+		"model":           "claude-sonnet-4",
+		"tool_name":       "mcp__filesystem__write_file",
+		"tool_input":      map[string]any{"uri": "file:///existing.rs"},
+	})
+
+	// Commit and settle.
+	f.git("add", "existing.rs", "created.rs")
+	f.git("commit", "-m", "exec and mcp edits")
+	f.app.WithWorkDir(root)
+	f.run(0, "hook", "post-commit")
+
+	createdBlame := f.run(0, "blame", "created.rs")
+	if !strings.Contains(createdBlame, "ai:codex-cli/gpt-6.2-sol") {
+		t.Fatalf("expected created.rs attributed to codex-cli/gpt-6.2-sol, got:\n%s", createdBlame)
+	}
+
+	existingBlame := f.run(0, "blame", "existing.rs")
+	lines := strings.Split(strings.TrimSpace(existingBlame), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("expected 5 blame lines, got:\n%s", existingBlame)
+	}
+	if !strings.Contains(lines[2], "unknown") || !strings.Contains(lines[2], "human3") {
+		t.Fatalf("expected human3 to stay unknown, got: %s", lines[2])
+	}
+	if !strings.Contains(lines[3], "ai:codex-cli/gpt-6.2-sol") || !strings.Contains(lines[3], "gpt4") {
+		t.Fatalf("expected gpt4 attributed to codex-cli/gpt-6.2-sol, got: %s", lines[3])
+	}
+	if !strings.Contains(lines[4], "ai:claude-code/claude-sonnet-4") || !strings.Contains(lines[4], "claude_mcp5") {
+		t.Fatalf("expected claude_mcp5 attributed to claude-code/claude-sonnet-4, got: %s", lines[4])
+	}
+}

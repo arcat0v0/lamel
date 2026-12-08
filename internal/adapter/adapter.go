@@ -33,6 +33,8 @@ type CheckpointEvent struct {
 	Phase          Phase
 	Adapter        string
 	Files          []FileEdit
+	WorkspaceDiff  bool
+	CallID         string
 	WorkspaceRoots []string
 	CWD            string
 	Actor          attribution.Actor
@@ -96,7 +98,7 @@ func (p protocol) Parse(in ParseInput) (*CheckpointEvent, error) {
 	if p.name != "generic" {
 		event.Actor.Kind = attribution.KindAI
 		event.Actor.Agent = p.name
-		if event.Phase == PhasePost && (event.Actor.Model == "" || len(event.Files) == 0) {
+		if event.Phase == PhasePost && (event.Actor.Model == "" || (len(event.Files) == 0 && !event.WorkspaceDiff)) {
 			event.Skip = true
 		}
 	}
@@ -132,10 +134,31 @@ func eventPhase(phase Phase, event string) Phase {
 	if phase != "" {
 		return phase
 	}
-	if event == "PreToolUse" {
+	if event == "PreToolUse" || event == "BeforeTool" {
 		return PhasePre
 	}
 	return PhasePost
+}
+
+var readOnlyTools = map[string]bool{
+	"read": true, "read_file": true, "view": true, "view_file": true,
+	"view_file_outline": true, "view_code_item": true, "view_file_content": true,
+	"grep": true, "grep_search": true, "ripgrep": true, "search": true, "search_files": true,
+	"glob": true, "find": true, "find_by_name": true, "find_files": true,
+	"ls": true, "list_dir": true, "list_directory": true, "list_files": true,
+	"webfetch": true, "web_fetch": true, "websearch": true, "web_search": true,
+	"search_web": true, "read_url_content": true, "fetch_url": true,
+	"todoread": true, "todowrite": true, "todo_read": true, "todo_write": true,
+	"askuserquestion": true, "ask_question": true, "question": true,
+	"task": true, "agent": true, "subagent": true,
+	"invoke_subagent": true, "define_subagent": true, "manage_subagents": true,
+	"send_message": true, "update_steps": true, "manage_task": true,
+	"schedule": true, "swarm": true, "read_terminal": true, "command_status": true,
+	"notebookread": true, "list_resources": true, "read_resource": true,
+}
+
+func isReadOnlyTool(name string) bool {
+	return readOnlyTools[strings.ToLower(strings.TrimSpace(name))]
 }
 func decode(data []byte, v any) error {
 	data = bytes.TrimSpace(data)

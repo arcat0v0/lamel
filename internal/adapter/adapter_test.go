@@ -163,7 +163,7 @@ func TestFallbacksAndSkip(t *testing.T) {
 		{"codex-cli", `{"path":"f"}`, "OPENAI_MODEL", true},
 		{"antigravity", `{"toolCall":{"name":"replace_file_content","args":{"Path":"f","Target":"x","Replacement":"y"}}}`, "ANTIGRAVITY_MODEL", true},
 		{"cursor", `{"file_path":"f","generation_id":"g"}`, "CURSOR_MODEL", false},
-		{"gemini-cli", `{"tool_name":"replace","tool_input":{"file_path":"f"}}`, "GEMINI_MODEL", false},
+		{"gemini-cli", `{"tool_name":"replace","tool_input":{"file_path":"f"}}`, "GEMINI_MODEL", true},
 	} {
 		t.Run(c.name+" model", func(t *testing.T) {
 			a, _ := NewRegistry().Get(c.name)
@@ -294,5 +294,48 @@ func TestExtensionSkipAndPhase(t *testing.T) {
 				t.Errorf("%s %s %+v %v", name, data, e, err)
 			}
 		}
+	}
+}
+
+func TestWorkspaceDiffForExecAndMCPTools(t *testing.T) {
+	cases := []struct {
+		adapter       string
+		payload       string
+		wantPhase     Phase
+		wantWorkspace bool
+		wantSkip      bool
+		wantCallID    string
+	}{
+		{"codex-cli", `{"hook_event_name":"PreToolUse","session_id":"s1","tool_use_id":"c1","cwd":"root","model":"gpt-6.2-sol","tool_name":"exec","tool_input":{"command":"cat > a.rs <<EOF\nhi\nEOF"}}`, PhasePre, true, false, "c1"},
+		{"codex-cli", `{"hook_event_name":"PostToolUse","session_id":"s1","tool_use_id":"c1","cwd":"root","model":"gpt-6.2-sol","tool_name":"exec","tool_input":{"command":"cat > a.rs"},"tool_response":"Exit code: 0\nOutput:\n"}`, PhasePost, true, false, "c1"},
+		{"codex-cli", `{"hook_event_name":"PostToolUse","session_id":"s1","tool_use_id":"c1","cwd":"root","model":"gpt-6.2-sol","tool_name":"exec","tool_input":{"command":"false"},"tool_response":"Exit code: 1\nOutput:\n"}`, PhasePost, true, true, "c1"},
+		{"codex-cli", `{"hook_event_name":"PostToolUse","session_id":"s1","tool_use_id":"c2","cwd":"root","model":"gpt-6.2-sol","tool_name":"mcp__fs__write_file","tool_input":{"uri":"file:///a.rs"}}`, PhasePost, true, false, "c2"},
+		{"claude-code", `{"hook_event_name":"PreToolUse","session_id":"s2","tool_use_id":"u1","cwd":"root","model":"claude-sonnet-4","tool_name":"Bash","tool_input":{"command":"python3 gen.py"}}`, PhasePre, true, false, "u1"},
+		{"claude-code", `{"hook_event_name":"PostToolUse","session_id":"s2","tool_use_id":"u2","cwd":"root","model":"claude-sonnet-4","tool_name":"mcp__editor__apply","tool_input":{"content":"x"}}`, PhasePost, true, false, "u2"},
+		{"claude-code", `{"hook_event_name":"PostToolUse","session_id":"s2","tool_use_id":"u3","cwd":"root","model":"claude-sonnet-4","tool_name":"Grep","tool_input":{"pattern":"foo"}}`, PhasePost, false, true, "u3"},
+		{"antigravity", `{"hookEventName":"PreToolUse","conversationId":"s3","modelName":"gemini-4","cwd":"root","toolCall":{"id":"tc1","name":"run_command","args":{}}}`, PhasePre, true, false, "tc1"},
+		{"antigravity", `{"hookEventName":"PostToolUse","conversationId":"s3","modelName":"gemini-4","cwd":"root","toolCall":{"id":"tc2","name":"mcp_pencil_batch_design","args":{}}}`, PhasePost, true, false, "tc2"},
+		{"antigravity", `{"hookEventName":"PostToolUse","conversationId":"s3","modelName":"gemini-4","cwd":"root","toolCall":{"id":"tc3","name":"grep_search","args":{}}}`, PhasePost, false, true, "tc3"},
+		{"gemini-cli", `{"hook_event_name":"BeforeTool","session_id":"s4","call_id":"g1","cwd":"root","model":"gemini-2.5-pro","tool_name":"run_shell_command","tool_input":{"command":"echo hi > a.txt"}}`, PhasePre, true, false, "g1"},
+		{"gemini-cli", `{"hook_event_name":"AfterTool","session_id":"s4","call_id":"g1","cwd":"root","model":"gemini-2.5-pro","tool_name":"run_shell_command","tool_input":{"command":"echo hi > a.txt"}}`, PhasePost, true, false, "g1"},
+		{"pi", `{"event":"tool_call","toolName":"bash","toolCallId":"p1","model":"m","sessionId":"s5","cwd":"root","input":{"command":"echo hi > a.txt"}}`, PhasePre, true, false, "p1"},
+		{"opencode", `{"event":"tool.execute.after","tool":"mcp__filesystem__write","call_id":"o1","model":"m","sessionID":"s6","cwd":"root","args":{"content":"hi"}}`, PhasePost, true, false, "o1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.adapter+"/"+tc.wantCallID, func(t *testing.T) {
+			a, ok := NewRegistry().Get(tc.adapter)
+			if !ok {
+				t.Fatalf("missing adapter %s", tc.adapter)
+			}
+			e, err := a.Parse(ParseInput{Stdin: []byte(tc.payload), Env: map[string]string{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e.Phase != tc.wantPhase || e.WorkspaceDiff != tc.wantWorkspace || e.Skip != tc.wantSkip || e.CallID != tc.wantCallID {
+				t.Fatalf("got phase=%v workspaceDiff=%v skip=%v callID=%q, want phase=%v workspaceDiff=%v skip=%v callID=%q",
+					e.Phase, e.WorkspaceDiff, e.Skip, e.CallID,
+					tc.wantPhase, tc.wantWorkspace, tc.wantSkip, tc.wantCallID)
+			}
+		})
 	}
 }

@@ -73,11 +73,17 @@ func (a *App) record(ctx context.Context, args []string) error {
 		return nil
 	}
 	if !event.Skip {
-		for _, file := range event.Files {
-			if err := a.recordFile(ctx, event, file, manual); err != nil {
-				if manual {
-					return err
+		if len(event.Files) > 0 {
+			for _, file := range event.Files {
+				if err := a.recordFile(ctx, event, file, manual); err != nil {
+					if manual {
+						return err
+					}
+					fmt.Fprintln(a.stderr, "lamel: warning:", err)
 				}
+			}
+		} else if event.WorkspaceDiff {
+			if err := a.recordWorkspace(ctx, event); err != nil {
 				fmt.Fprintln(a.stderr, "lamel: warning:", err)
 			}
 		}
@@ -138,6 +144,40 @@ func (a *App) recordFile(ctx context.Context, event *adapter.CheckpointEvent, fi
 	}
 	if manual {
 		return errors.New("record requires a Git repository")
+	}
+	return nil
+}
+
+func (a *App) recordWorkspace(ctx context.Context, event *adapter.CheckpointEvent) error {
+	var dirs []string
+	if event.CWD != "" {
+		dirs = append(dirs, a.path(event.CWD))
+	}
+	for _, root := range event.WorkspaceRoots {
+		if root != "" {
+			dirs = append(dirs, a.path(root))
+		}
+	}
+	dirs = append(dirs, a.workDir)
+	callKey := event.CallID
+	if callKey == "" {
+		callKey = event.Adapter + ":" + event.Actor.SessionID
+	}
+	for _, dir := range dirs {
+		r := gitcli.NewRepo(dir, nil)
+		if _, err := r.TopLevel(ctx); err != nil {
+			continue
+		}
+		enabled, err := config.NewStore(r).IsEnabled(ctx)
+		if err != nil || !enabled {
+			return err
+		}
+		tracker := worktree.NewTracker(r)
+		if event.Phase == adapter.PhasePre {
+			return tracker.RecordWorkspacePre(ctx, callKey)
+		}
+		_, err = tracker.RecordWorkspacePost(ctx, callKey, event.Actor)
+		return err
 	}
 	return nil
 }

@@ -36,11 +36,11 @@ var configs = map[string]hookConfig{
 	"pi":          {path: ".pi/agent/extensions/lamel.ts"},
 	"omp":         {path: ".omp/agent/extensions/lamel.ts"},
 	"opencode":    {path: ".config/opencode/plugins/lamel.js"},
-	"claude-code": {".claude/settings.json", "hooks", "Edit|Write|MultiEdit", []string{"PreToolUse", "PostToolUse"}},
+	"claude-code": {".claude/settings.json", "hooks", "", []string{"PreToolUse", "PostToolUse"}},
 	"codex-cli":   {".codex/hooks.json", "hooks", "", []string{"PreToolUse", "PostToolUse", "Stop"}},
 	"cursor":      {".cursor/hooks.json", "hooks", "", []string{"afterFileEdit"}},
-	"gemini-cli":  {".gemini/settings.json", "hooks", "write_file|replace", []string{"AfterTool"}},
-	"antigravity": {".gemini/config/hooks.json", "lamel", "write_file|edit_file", []string{"PreToolUse", "PostToolUse"}},
+	"gemini-cli":  {".gemini/settings.json", "hooks", "", []string{"BeforeTool", "AfterTool"}},
+	"antigravity": {".gemini/config/hooks.json", "lamel", "*", []string{"PreToolUse", "PostToolUse"}},
 }
 
 func HookableAgents() []string {
@@ -210,6 +210,10 @@ func (c hookConfig) merge(doc map[string]any, agent, bin string) (bool, error) {
 		if containsCommand(entries, cmd, c.matcher, flat) {
 			continue
 		}
+		if !flat && upgradeCommandMatcher(entries, cmd, c.matcher) {
+			changed = true
+			continue
+		}
 		entry := map[string]any{"command": cmd}
 		if !flat {
 			entry["type"] = "command"
@@ -222,6 +226,27 @@ func (c hookConfig) merge(doc map[string]any, agent, bin string) (bool, error) {
 		changed = true
 	}
 	return changed, nil
+}
+
+func upgradeCommandMatcher(entries []any, cmd, matcher string) bool {
+	for _, value := range entries {
+		entry, _ := value.(map[string]any)
+		hooks, _ := entry["hooks"].([]any)
+		if len(hooks) != 1 {
+			continue
+		}
+		hook, _ := hooks[0].(map[string]any)
+		if hook["command"] != cmd || hook["type"] != "command" {
+			continue
+		}
+		if matcher == "" {
+			delete(entry, "matcher")
+		} else {
+			entry["matcher"] = matcher
+		}
+		return true
+	}
+	return false
 }
 
 func containsCommand(entries []any, cmd, matcher string, flat bool) bool {

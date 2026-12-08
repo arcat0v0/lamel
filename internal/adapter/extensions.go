@@ -10,12 +10,24 @@ const LAMEL_MANAGED_EXTENSION = "` + extensionMarker + `";
 
 const configuredBin = ` + strconv.Quote(bin) + `;
 const adapter = ` + strconv.Quote(agent) + `;
-const editTools = new Set(["write", "edit", "patch", "apply_patch", "multiedit"]);
-if (adapter === "pi" || adapter === "omp") editTools.add("ast_edit");
-if (adapter === "omp") editTools.add("hashline_edit");
+const readOnlyTools = new Set([
+  "read", "read_file", "view", "view_file", "view_file_outline", "view_code_item", "view_file_content",
+  "grep", "grep_search", "ripgrep", "search", "search_files",
+  "glob", "find", "find_by_name", "find_files",
+  "ls", "list_dir", "list_directory", "list_files",
+  "webfetch", "web_fetch", "websearch", "web_search", "search_web", "read_url_content", "fetch_url",
+  "todoread", "todowrite", "todo_read", "todo_write",
+  "askuserquestion", "ask_question", "question",
+  "task", "agent", "subagent", "notebookread", "list_resources", "read_resource"
+]);
 
-function isEditTool(name) {
-  return typeof name === "string" && editTools.has(name.toLowerCase());
+function shouldTrackTool(name) {
+  if (typeof name !== "string") return false;
+  const lower = name.trim().toLowerCase();
+  if (!lower || readOnlyTools.has(lower)) return false;
+  if (lower === "hashline_edit" && adapter !== "omp") return false;
+  if (lower === "ast_edit" && adapter === "opencode") return false;
+  return true;
 }
 
 function remember(map, key, value) {
@@ -54,6 +66,7 @@ export default function (pi) {
   function capture(phase, ctx, call) {
     record(phase, {
       tool_name: call.toolName,
+      tool_call_id: call.callId,
       tool_input: call.input,
       model: modelName(ctx?.model),
       session_id: ctx?.sessionManager?.getSessionId?.(),
@@ -62,8 +75,8 @@ export default function (pi) {
   }
   pi.on("tool_call", (event, ctx) => {
     try {
-      if (!isEditTool(event?.toolName)) return;
-      const call = { toolName: event?.toolName, input: event?.input };
+      if (!shouldTrackTool(event?.toolName)) return;
+      const call = { toolName: event?.toolName, callId: event?.toolCallId, input: event?.input };
       remember(calls, event?.toolCallId, call);
       capture("pre", ctx, call);
     } catch {}
@@ -73,9 +86,10 @@ export default function (pi) {
       const call = calls.get(event?.toolCallId);
       calls.delete(event?.toolCallId);
       const toolName = event?.toolName || call?.toolName;
-      if (event?.isError === true || !isEditTool(toolName)) return;
+      if (event?.isError === true || !shouldTrackTool(toolName)) return;
       capture("post", ctx, {
         toolName,
+        callId: event?.toolCallId || call?.callId,
         input: event?.input || call?.input
       });
     } catch {}
@@ -93,6 +107,7 @@ export const LamelOpenCodePlugin = async (ctx) => {
   function capture(phase, input, args, metadata) {
     record(phase, {
       tool_name: input?.tool,
+      call_id: input?.callID,
       tool_input: args,
       metadata,
       session_id: input?.sessionID,
@@ -118,7 +133,7 @@ export const LamelOpenCodePlugin = async (ctx) => {
     },
     "tool.execute.before": async (input, output) => {
       try {
-        if (!isEditTool(input?.tool)) return;
+        if (!shouldTrackTool(input?.tool)) return;
         const args = output?.args || input?.args || {};
         remember(calls, callKey(input), args);
         capture("pre", input, args);
@@ -126,7 +141,7 @@ export const LamelOpenCodePlugin = async (ctx) => {
     },
     "tool.execute.after": async (input, output) => {
       try {
-        if (!isEditTool(input?.tool)) return;
+        if (!shouldTrackTool(input?.tool)) return;
         const key = callKey(input);
         const args = calls.get(key) || input?.args || {};
         calls.delete(key);
@@ -157,6 +172,7 @@ async function setupOpenCode2(ctx) {
   function capture(phase, event, metadata) {
     record(phase, {
       tool_name: event.tool,
+      call_id: event.id,
       tool_input: event.input || {},
       session_id: event.sessionID,
       model: modelBySession.get(event.sessionID),
@@ -173,12 +189,12 @@ async function setupOpenCode2(ctx) {
   try {
     beforeReg = await ctx.tool.hook("execute.before", async (event) => {
       try {
-        if (isEditTool(event?.tool)) capture("pre", event);
+        if (shouldTrackTool(event?.tool)) capture("pre", event);
       } catch {}
     });
     afterReg = await ctx.tool.hook("execute.after", async (event) => {
       try {
-        if (!isEditTool(event?.tool)) return;
+        if (!shouldTrackTool(event?.tool)) return;
         if ((event.status && event.status !== "completed") || event.error || event.result?.error || event.result?.metadata?.error) return;
         capture("post", event, event.result?.metadata);
       } catch {}
