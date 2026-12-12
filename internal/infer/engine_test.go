@@ -220,3 +220,44 @@ func TestEnginePreservesExistingNotesAndFillUnknown(t *testing.T) {
 		t.Fatalf("line 3 must be filled with inferred claude-code, got %+v", a3)
 	}
 }
+
+func TestEngineInferCodexFileChangeAndGofmtFormatting(t *testing.T) {
+	ctx := context.Background()
+	repoDir, repo := initTempRepo(t)
+	home := t.TempDir()
+
+	t0 := time.Date(2026, 12, 12, 4, 0, 0, 0, time.UTC)
+	compact := "package main\n\nfunc check(args []string)error{\nif len(args)==0{return nil}\nif args[0]==\"lock\"||args[0]==\"unlock\"{\nreturn nil\n}\nreturn nil\n}\n"
+	formatted := "package main\n\nfunc check(args []string) error {\n\tif len(args) == 0 {\n\t\treturn nil\n\t}\n\tif args[0] == \"lock\" || args[0] == \"unlock\" {\n\t\treturn nil\n\t}\n\treturn nil\n}\n"
+	target := filepath.Join(repoDir, "device.go")
+	writeTestFile(t, target, formatted)
+	c1 := commitAt(t, repoDir, "add formatted device", t0.Add(time.Minute))
+
+	writeTestFile(t, filepath.Join(home, ".codex", "sessions", "2026", "12", "12", "s-fmt.jsonl"),
+		`{"type":"session_meta","timestamp":"2026-12-12T04:00:00Z","payload":{"id":"x-fmt","cwd":`+quoteJSON(repoDir)+`}}`+"\n"+
+			`{"type":"turn_context","timestamp":"2026-12-12T04:00:01Z","payload":{"cwd":`+quoteJSON(repoDir)+`,"model":"gpt-6.3-astra"}}`+"\n"+
+			`{"type":"event_msg","timestamp":"2026-12-12T04:00:10Z","payload":{"type":"item_completed","thread_id":"x-fmt","item":{"type":"FileChange","status":"completed","changes":{`+quoteJSON(target)+`:{"type":"add","content":`+quoteJSON(compact)+`}}}}}`+"\n")
+
+	cfgStore := config.NewStore(repo)
+	noteStore := rewrite.NewNoteStore(repo, cfgStore, home)
+	engine := NewEngine(repo, noteStore, worktree.NewTracker(repo))
+
+	res, err := engine.Run(ctx, Options{HomeDir: home, Apply: true})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.CommitsApplied != 1 {
+		t.Fatalf("expected 1 commit applied, got %+v", res)
+	}
+	doc, ok, err := noteStore.LoadNote(ctx, c1)
+	if err != nil || !ok {
+		t.Fatalf("LoadNote: ok=%v err=%v", ok, err)
+	}
+	fa := doc.Files["device.go"]
+	for _, line := range []int{1, 3, 4, 5, 6, 7, 8, 9, 10, 11} {
+		id := fa.LineActor(line)
+		if id == "" || doc.Actors[id].Agent != "codex-cli" || doc.Actors[id].Model != "gpt-6.3-astra" {
+			t.Fatalf("line %d expected codex-cli/gpt-6.3-astra, got id=%q actor=%+v", line, id, doc.Actors[id])
+		}
+	}
+}

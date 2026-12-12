@@ -78,6 +78,45 @@ func TestCodexSourceLoad(t *testing.T) {
 	}
 }
 
+func TestCodexSourceLoadFileChangeEvents(t *testing.T) {
+	home := t.TempDir()
+	repo := t.TempDir()
+
+	session := filepath.Join(home, ".codex", "sessions", "2026", "12", "12", "rollout-fc.jsonl")
+	addTarget := filepath.Join(repo, "cmd", "app", "device.go")
+	updTarget := filepath.Join(repo, "cmd", "app", "main.go")
+	delTarget := filepath.Join(repo, "cmd", "app", "old.go")
+	movedFrom := filepath.Join(repo, "cmd", "app", "before.go")
+	movedTo := filepath.Join(repo, "cmd", "app", "after.go")
+	unifiedDiff := "@@ -1,2 +1,3 @@\n package main\n-func run() {}\n+func run() {\n+\tprintln(\"ok\")\n+}\n"
+
+	jsonl := "" +
+		`{"type":"session_meta","timestamp":"2026-12-12T04:00:00Z","payload":{"id":"s-fc","cwd":` + quoteJSON(repo) + `}}` + "\n" +
+		`{"type":"turn_context","timestamp":"2026-12-12T04:00:01Z","payload":{"cwd":` + quoteJSON(repo) + `,"model":"gpt-6.3-astra"}}` + "\n" +
+		`{"type":"event_msg","timestamp":"2026-12-12T04:00:05Z","payload":{"type":"item_completed","thread_id":"s-fc","item":{"type":"FileChange","status":"completed","changes":{` + quoteJSON(addTarget) + `:{"type":"add","content":"package main\n\nfunc dev(){}\n"}}}}}` + "\n" +
+		`{"type":"event_msg","timestamp":"2026-12-12T04:00:10Z","payload":{"type":"item_completed","thread_id":"s-fc","item":{"type":"FileChange","status":"completed","changes":{` + quoteJSON(updTarget) + `:{"type":"update","unified_diff":` + quoteJSON(unifiedDiff) + `,"move_path":null},` + quoteJSON(delTarget) + `:{"type":"delete","content":"package main\n"}}}}}` + "\n" +
+		`{"type":"event_msg","timestamp":"2026-12-12T04:00:12Z","payload":{"type":"item_completed","thread_id":"s-fc","item":{"type":"FileChange","status":"completed","changes":{` + quoteJSON(movedFrom) + `:{"type":"update","unified_diff":` + quoteJSON(unifiedDiff) + `,"move_path":` + quoteJSON(movedTo) + `}}}}}` + "\n" +
+		`{"type":"event_msg","timestamp":"2026-12-12T04:00:15Z","payload":{"type":"item_completed","thread_id":"s-fc","item":{"type":"FileChange","status":"failed","changes":{` + quoteJSON(addTarget) + `:{"type":"add","content":"broken\n"}}}}}` + "\n"
+	writeTestFile(t, session, jsonl)
+
+	events, err := (codexSource{}).Load(context.Background(), LoadOptions{HomeDir: home, RepoRoots: []string{repo}})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(events) != 3 {
+		t.Fatalf("expected 3 FileChange events (ignoring delete and failed), got %d: %+v", len(events), events)
+	}
+	if events[0].Path != "cmd/app/device.go" || events[0].FullContent == nil || events[0].Actor.Model != "gpt-6.3-astra" || !events[0].Actor.Inferred {
+		t.Fatalf("unexpected first FileChange event: %+v", events[0])
+	}
+	if events[1].Path != "cmd/app/main.go" || len(events[1].PatchHunks) != 1 {
+		t.Fatalf("unexpected second FileChange event: %+v", events[1])
+	}
+	if events[2].Path != "cmd/app/after.go" || len(events[2].PatchHunks) != 1 {
+		t.Fatalf("unexpected moved FileChange event: %+v", events[2])
+	}
+}
+
 func TestOpenCodeSourceLoad(t *testing.T) {
 	home := t.TempDir()
 	repo := t.TempDir()

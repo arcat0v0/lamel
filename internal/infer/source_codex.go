@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,6 +69,23 @@ type codexResponsePayload struct {
 	Arguments string `json:"arguments"`
 	Output    string `json:"output"`
 	Status    string `json:"status"`
+}
+
+type codexEventMsgPayload struct {
+	Type     string `json:"type"`
+	ThreadID string `json:"thread_id"`
+	Item     struct {
+		Type    string                     `json:"type"`
+		Status  string                     `json:"status"`
+		Changes map[string]codexFileChange `json:"changes"`
+	} `json:"item"`
+}
+
+type codexFileChange struct {
+	Type        string `json:"type"`
+	Content     string `json:"content"`
+	UnifiedDiff string `json:"unified_diff"`
+	MovePath    string `json:"move_path"`
 }
 
 type codexPending struct {
@@ -135,6 +153,29 @@ func parseCodexSession(path string, repoRoots []string, since time.Time) ([]Edit
 				for _, ev := range evs {
 					pending = append(pending, codexPending{callID: p.CallID, event: ev})
 				}
+			}
+		case "event_msg":
+			if !bytes.Contains(rec.Payload, []byte("FileChange")) {
+				return
+			}
+			var p codexEventMsgPayload
+			if json.Unmarshal(rec.Payload, &p) != nil {
+				return
+			}
+			if p.Type != "item_completed" || p.Item.Type != "FileChange" || len(p.Item.Changes) == 0 {
+				return
+			}
+			status := strings.ToLower(strings.TrimSpace(p.Item.Status))
+			if status != "" && status != "completed" {
+				return
+			}
+			ts := parseTimestamp(rec.Timestamp)
+			if !since.IsZero() && !ts.IsZero() && ts.Before(since) {
+				return
+			}
+			evs := extractCodexFileChangeEvents(p, cwd, model, sessionID, ts, repoRoots)
+			for _, ev := range evs {
+				pending = append(pending, codexPending{event: ev})
 			}
 		}
 	})
@@ -395,4 +436,94 @@ func parseCodexPatch(patch string) []parsedFilePatch {
 	}
 	flush()
 	return result
+}
+
+func extractCodexFileChangeEvents(p codexEventMsgPayload, cwd, model, sessionID string, ts time.Time, repoRoots []string) []EditEvent {
+	if model == "" {
+		model = "unknown"
+	}
+	if sessionID == "" {
+		sessionID = p.ThreadID
+	}
+	actor := attribution.Actor{
+		Kind:      attribution.KindAI,
+		Agent:     "codex-cli",
+		Model:     model,
+		SessionID: sessionID,
+		Timestamp: ts,
+		Inferred:  true,
+	}
+
+	paths := make([]string, 0, len(p.Item.Changes))
+	for fp := range p.Item.Changes {
+		paths = append(paths, fp)
+	}
+	slices.Sort(paths)
+
+	var out []EditEvent
+	for _, rawPath := range paths {
+		ch := p.Item.Changes[rawPath]
+		targetPath := rawPath
+		if strings.TrimSpace(ch.MovePath) != "" {
+			targetPath = ch.MovePath
+		}
+		rel, ok := resolveRepoRelPath(targetPath, cwd, repoRoots)
+		if !ok {
+			continue
+		}
+		ev := EditEvent{
+			Timestamp: ts,
+			Actor:     actor,
+			Path:      rel,
+			RawPath:   targetPath,
+			CWD:       cwd,
+		}
+		switch strings.ToLower(strings.TrimSpace(ch.Type)) {
+		case "add":
+			content := ch.Content
+			ev.FullContent = &content
+			out = append(out, ev)
+		case "update":
+			hunks := parseUnifiedDiffHunks(ch.UnifiedDiff)
+			if len(hunks) == 0 {
+				continue
+			}
+			ev.PatchHunks = hunks
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func parseUnifiedDiffHunks(diff string) []PatchHunk {
+	diff = strings.ReplaceAll(diff, "\r\n", "\n")
+	lines := strings.Split(diff, "\n")
+	var hunks []PatchHunk
+	var cur *PatchHunk
+
+	flush := func() {
+		if cur != nil && len(cur.Lines) > 0 {
+			hunks = append(hunks, *cur)
+		}
+		cur = nil
+	}
+
+	for _, line := range lines {
+		switch {
+		case strings.HasPrefix(line, "@@"):
+			flush()
+			cur = &PatchHunk{}
+		case strings.HasPrefix(line, "--- "), strings.HasPrefix(line, "+++ "), strings.HasPrefix(line, `\ No newline`):
+			continue
+		default:
+			if len(line) > 0 && (line[0] == ' ' || line[0] == '-' || line[0] == '+') {
+				if cur == nil {
+					cur = &PatchHunk{}
+				}
+				cur.Lines = append(cur.Lines, PatchLine{Op: line[0], Text: line[1:]})
+			}
+		}
+	}
+	flush()
+	return hunks
 }

@@ -3,6 +3,7 @@ package infer
 import (
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/arcat0v0/lamel/internal/attribution"
 )
@@ -76,6 +77,14 @@ func inferFileLines(parentLines, targetLines []string, candidates []indexedEvent
 			oldIdx++
 			newIdx++
 		}
+		if hasUnattributedChanged(changed, resultStacks) {
+			compactCur := stripWhitespaceLines(curLines)
+			compactTarget := stripWhitespaceLines(targetLines)
+			alignByCompactDiff(compactCur, compactTarget, curStacks, changed, resultStacks)
+			if hasUnattributedChanged(changed, resultStacks) {
+				alignByCompactSplit(compactCur, compactTarget, curStacks, changed, resultStacks)
+			}
+		}
 	}
 
 	// Layer 2: Content-block fallback for any changed lines still unknown.
@@ -88,6 +97,28 @@ func inferFileLines(parentLines, targetLines []string, candidates []indexedEvent
 			}
 			normAdded := normalizeLinesForMatch(added)
 			hits := matchContentBlocks(normTarget, changed, resultStacks, normAdded, cand.inWindow)
+			if len(hits) == 0 {
+				continue
+			}
+			actorID := doc.PutActor(cand.event.Actor)
+			for _, lineIdx := range hits {
+				resultStacks[lineIdx] = appendActor(resultStacks[lineIdx], actorID)
+			}
+			matchedSet[cand.index] = true
+		}
+	}
+	if hasUnattributedChanged(changed, resultStacks) {
+		compactTarget := stripWhitespaceLines(targetLines)
+		for _, cand := range candidates {
+			added := cand.event.AddedLines()
+			if len(added) == 0 {
+				continue
+			}
+			compactAdded := stripWhitespaceLines(added)
+			hits := matchContentBlocks(compactTarget, changed, resultStacks, compactAdded, cand.inWindow)
+			if cand.inWindow {
+				hits = append(hits, matchCompactSplits(compactTarget, changed, resultStacks, compactAdded)...)
+			}
 			if len(hits) == 0 {
 				continue
 			}
@@ -197,6 +228,9 @@ func applyEventToLines(curLines []string, ev EditEvent) ([]string, bool) {
 			if replaced, ok := replaceByTrimmedLines(attribution.SplitLines([]byte(text)), attribution.SplitLines([]byte(oldNorm)), attribution.SplitLines([]byte(newNorm))); ok {
 				text = strings.Join(replaced, "\n")
 				applied = true
+			} else if replaced, ok := replaceSubsliceCompact(attribution.SplitLines([]byte(text)), attribution.SplitLines([]byte(oldNorm)), attribution.SplitLines([]byte(newNorm))); ok {
+				text = strings.Join(replaced, "\n")
+				applied = true
 			}
 		}
 		if !applied {
@@ -229,6 +263,9 @@ func applyEventToLines(curLines []string, ev EditEvent) ([]string, bool) {
 				lines = next
 				applied = true
 			} else if next, ok := replaceSubslice(lines, expected, replacement, true); ok {
+				lines = next
+				applied = true
+			} else if next, ok := replaceSubsliceCompact(lines, expected, replacement); ok {
 				lines = next
 				applied = true
 			}
@@ -355,8 +392,147 @@ func isHighEntropyLine(trimmed string) bool {
 		return false
 	}
 	switch trimmed {
-	case "return nil", "return err", "return true", "return false":
+	case "return nil", "return err", "return true", "return false", "returnnil", "returnerr", "returntrue", "returnfalse":
 		return false
 	}
 	return true
+}
+
+func stripWhitespace(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if !unicode.IsSpace(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func stripWhitespaceLines(lines []string) []string {
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = stripWhitespace(l)
+	}
+	return out
+}
+
+func replaceSubsliceCompact(lines, expected, replacement []string) ([]string, bool) {
+	if len(expected) == 0 || len(expected) > len(lines) {
+		return nil, false
+	}
+	compactLines := stripWhitespaceLines(lines)
+	compactExpected := stripWhitespaceLines(expected)
+	for i := 0; i <= len(lines)-len(expected); i++ {
+		match := true
+		for j := range expected {
+			if compactLines[i+j] != compactExpected[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			out := make([]string, 0, len(lines)-len(expected)+len(replacement))
+			out = append(out, lines[:i]...)
+			out = append(out, replacement...)
+			out = append(out, lines[i+len(expected):]...)
+			return out, true
+		}
+	}
+	return nil, false
+}
+
+func alignByCompactDiff(compactCur, compactTarget []string, curStacks [][]string, changed []bool, resultStacks [][]string) {
+	oldIdx, newIdx := 0, 0
+	for _, h := range attribution.DiffLines(compactCur, compactTarget) {
+		for newIdx < h.NewStart {
+			if changed[newIdx] && len(resultStacks[newIdx]) == 0 && oldIdx < len(curStacks) && len(curStacks[oldIdx]) > 0 {
+				resultStacks[newIdx] = slices.Clone(curStacks[oldIdx])
+			}
+			oldIdx++
+			newIdx++
+		}
+		oldIdx = h.OldStart + h.OldCount
+		newIdx = h.NewStart + h.NewCount
+	}
+	for newIdx < len(compactTarget) && oldIdx < len(curStacks) {
+		if changed[newIdx] && len(resultStacks[newIdx]) == 0 && len(curStacks[oldIdx]) > 0 {
+			resultStacks[newIdx] = slices.Clone(curStacks[oldIdx])
+		}
+		oldIdx++
+		newIdx++
+	}
+}
+
+func alignByCompactSplit(compactCur, compactTarget []string, curStacks [][]string, changed []bool, resultStacks [][]string) {
+	sourceByCompact := make(map[string][]string)
+	for i, line := range compactCur {
+		if len(line) < 12 || i >= len(curStacks) || len(curStacks[i]) == 0 {
+			continue
+		}
+		sourceByCompact[line] = curStacks[i]
+	}
+	if len(sourceByCompact) == 0 {
+		return
+	}
+	const maxSpan = 12
+	for i := 0; i < len(compactTarget); i++ {
+		if !changed[i] || len(resultStacks[i]) > 0 || compactTarget[i] == "" {
+			continue
+		}
+		var b strings.Builder
+		for j := i; j < len(compactTarget) && j-i < maxSpan; j++ {
+			if !changed[j] || len(resultStacks[j]) > 0 {
+				break
+			}
+			b.WriteString(compactTarget[j])
+			if j == i {
+				continue
+			}
+			if st, ok := sourceByCompact[b.String()]; ok {
+				for k := i; k <= j; k++ {
+					resultStacks[k] = slices.Clone(st)
+				}
+				i = j
+				break
+			}
+		}
+	}
+}
+
+func matchCompactSplits(compactTarget []string, changed []bool, existing [][]string, compactAdded []string) []int {
+	addedSet := make(map[string]bool)
+	for _, line := range compactAdded {
+		if len(line) >= 12 {
+			addedSet[line] = true
+		}
+	}
+	if len(addedSet) == 0 {
+		return nil
+	}
+	const maxSpan = 12
+	var out []int
+	for i := 0; i < len(compactTarget); i++ {
+		if !changed[i] || len(existing[i]) > 0 || compactTarget[i] == "" {
+			continue
+		}
+		var b strings.Builder
+		for j := i; j < len(compactTarget) && j-i < maxSpan; j++ {
+			if !changed[j] || len(existing[j]) > 0 {
+				break
+			}
+			b.WriteString(compactTarget[j])
+			if j == i {
+				continue
+			}
+			if addedSet[b.String()] {
+				for k := i; k <= j; k++ {
+					out = append(out, k)
+				}
+				i = j
+				break
+			}
+		}
+	}
+	return out
 }
