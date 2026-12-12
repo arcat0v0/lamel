@@ -143,6 +143,9 @@ func (a *App) Run(args []string) int {
 
   setup      Install agent hooks
   init       Enable attribution in a Git repository
+  enable     Enable attribution locally or globally (--global)
+  disable    Disable attribution locally or globally (--global)
+  status     Show local and global attribution status
   record     Record file edits
   infer      Infer attribution from local AI agent histories
   blame      Show attribution by line
@@ -156,7 +159,7 @@ func (a *App) Run(args []string) int {
 `)
 		return 0
 	}
-	handlers := map[string]func(context.Context, []string) error{"setup": a.setup, "init": a.initRepo, "record": a.record, "infer": a.infer, "blame": a.blame, "history": a.history, "sync": a.sync, "keys": a.keys, "ci": a.ci, "hook": a.hook, "version": a.showVersion}
+	handlers := map[string]func(context.Context, []string) error{"setup": a.setup, "init": a.initRepo, "enable": a.enable, "disable": a.disable, "status": a.status, "record": a.record, "infer": a.infer, "blame": a.blame, "history": a.history, "sync": a.sync, "keys": a.keys, "ci": a.ci, "hook": a.hook, "version": a.showVersion}
 	h, ok := handlers[args[0]]
 	if !ok {
 		fmt.Fprintf(a.stderr, "lamel: unknown command %q\n", args[0])

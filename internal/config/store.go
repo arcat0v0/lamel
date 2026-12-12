@@ -50,22 +50,91 @@ func (s *Store) Save(ctx context.Context, cfg RepoConfig, parents ...string) err
 	return s.repo.WriteRefBlob(ctx, ConfigRef, ConfigFileName, data, parents, "Update lamel configuration")
 }
 
-func (s *Store) IsEnabled(ctx context.Context) (bool, error) {
-	value, ok, err := s.repo.ConfigGet(ctx, "lamel.enabled")
-	if !ok || err != nil {
-		return false, err
-	}
-	switch strings.ToLower(value) {
+type EnabledState struct {
+	Enabled bool   `json:"enabled"`
+	Source  string `json:"source"`
+	Local   *bool  `json:"local,omitempty"`
+	Global  *bool  `json:"global,omitempty"`
+	InRepo  bool   `json:"in_repo"`
+}
+
+func parseBool(key, value string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "true", "yes", "on", "1":
 		return true, nil
 	case "false", "no", "off", "0", "":
 		return false, nil
 	}
-	return false, fmt.Errorf("invalid lamel.enabled value %q", value)
+	return false, fmt.Errorf("invalid %s value %q", key, value)
+}
+
+func (s *Store) IsEnabled(ctx context.Context) (bool, error) {
+	value, ok, err := s.repo.ConfigGet(ctx, "lamel.enabled")
+	if !ok || err != nil {
+		return false, err
+	}
+	return parseBool("lamel.enabled", value)
 }
 
 func (s *Store) SetEnabled(ctx context.Context, enabled bool) error {
 	return s.repo.ConfigSet(ctx, "lamel.enabled", strconv.FormatBool(enabled))
+}
+
+func (s *Store) GlobalEnabled(ctx context.Context) (bool, bool, error) {
+	value, ok, err := s.repo.ConfigGetGlobal(ctx, "lamel.enabled")
+	if !ok || err != nil {
+		return false, false, err
+	}
+	v, err := parseBool("lamel.enabled", value)
+	return v, true, err
+}
+
+func (s *Store) SetGlobalEnabled(ctx context.Context, enabled bool) error {
+	return s.repo.ConfigSetGlobal(ctx, "lamel.enabled", strconv.FormatBool(enabled))
+}
+
+func (s *Store) LocalEnabled(ctx context.Context) (bool, bool, error) {
+	value, ok, err := s.repo.ConfigGetLocal(ctx, "lamel.enabled")
+	if !ok || err != nil {
+		return false, false, err
+	}
+	v, err := parseBool("lamel.enabled", value)
+	return v, true, err
+}
+
+func (s *Store) ResolveEnabledState(ctx context.Context, inRepo bool) (EnabledState, error) {
+	state := EnabledState{Source: "default", InRepo: inRepo}
+	if globalVal, ok, err := s.GlobalEnabled(ctx); err != nil {
+		return EnabledState{}, err
+	} else if ok {
+		v := globalVal
+		state.Global = &v
+		state.Enabled = v
+		state.Source = "global"
+	}
+	if !inRepo {
+		return state, nil
+	}
+	if localVal, ok, err := s.LocalEnabled(ctx); err != nil {
+		return EnabledState{}, err
+	} else if ok {
+		v := localVal
+		state.Local = &v
+		state.Enabled = v
+		state.Source = "local"
+		return state, nil
+	}
+	if state.Global == nil {
+		enabled, err := s.IsEnabled(ctx)
+		if err != nil {
+			return EnabledState{}, err
+		}
+		if enabled {
+			state.Enabled = true
+			state.Source = "inherited"
+		}
+	}
+	return state, nil
 }
 
 func (s *Store) IdentityFile(ctx context.Context) (string, bool, error) {

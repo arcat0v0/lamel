@@ -125,3 +125,77 @@ func TestStore(t *testing.T) {
 		t.Fatal("accepted corrupt config")
 	}
 }
+
+func TestGlobalAndLocalEnabled(t *testing.T) {
+	r := testRepo(t)
+	ctx := t.Context()
+	s := NewStore(r)
+
+	state, err := s.ResolveEnabledState(ctx, true)
+	check(t, err)
+	if state.Enabled || state.Source != "default" || state.Global != nil || state.Local != nil || !state.InRepo {
+		t.Fatalf("initial state: %+v", state)
+	}
+
+	check(t, s.SetGlobalEnabled(ctx, true))
+	globalVal, globalSet, err := s.GlobalEnabled(ctx)
+	check(t, err)
+	if !globalSet || !globalVal {
+		t.Fatalf("global enabled: %v %v", globalVal, globalSet)
+	}
+	enabled, err := s.IsEnabled(ctx)
+	check(t, err)
+	if !enabled {
+		t.Fatal("expected repo to inherit global enabled=true")
+	}
+	state, err = s.ResolveEnabledState(ctx, true)
+	check(t, err)
+	if !state.Enabled || state.Source != "global" || state.Global == nil || !*state.Global || state.Local != nil {
+		t.Fatalf("inherited state: %+v", state)
+	}
+
+	check(t, s.SetEnabled(ctx, false))
+	enabled, err = s.IsEnabled(ctx)
+	check(t, err)
+	if enabled {
+		t.Fatal("expected local enabled=false to override global enabled=true")
+	}
+	state, err = s.ResolveEnabledState(ctx, true)
+	check(t, err)
+	if state.Enabled || state.Source != "local" || state.Local == nil || *state.Local || state.Global == nil || !*state.Global {
+		t.Fatalf("local override state: %+v", state)
+	}
+
+	check(t, s.SetGlobalEnabled(ctx, false))
+	check(t, s.SetEnabled(ctx, true))
+	enabled, err = s.IsEnabled(ctx)
+	check(t, err)
+	if !enabled {
+		t.Fatal("expected local enabled=true to override global enabled=false")
+	}
+	state, err = s.ResolveEnabledState(ctx, true)
+	check(t, err)
+	if !state.Enabled || state.Source != "local" || state.Local == nil || !*state.Local || state.Global == nil || *state.Global {
+		t.Fatalf("local enable override state: %+v", state)
+	}
+
+	outside := gitcli.NewRepo(t.TempDir(), r.Runner())
+	outsideStore := NewStore(outside)
+	state, err = outsideStore.ResolveEnabledState(ctx, false)
+	check(t, err)
+	if state.Enabled || state.Source != "global" || state.InRepo || state.Local != nil || state.Global == nil || *state.Global {
+		t.Fatalf("outside repo state: %+v", state)
+	}
+
+	check(t, outsideStore.SetGlobalEnabled(ctx, true))
+	state, err = outsideStore.ResolveEnabledState(ctx, false)
+	check(t, err)
+	if !state.Enabled || state.Source != "global" || state.InRepo {
+		t.Fatalf("outside repo enabled state: %+v", state)
+	}
+
+	git(t, r, "config", "--local", "lamel.enabled", "maybe")
+	if _, err := s.IsEnabled(ctx); err == nil {
+		t.Fatal("expected invalid lamel.enabled error")
+	}
+}

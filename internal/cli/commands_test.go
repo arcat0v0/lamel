@@ -203,3 +203,141 @@ func TestAttributionWorkflow(t *testing.T) {
 		t.Fatal("missing config warning")
 	}
 }
+
+func TestEnableDisableStatusAndAutoHooks(t *testing.T) {
+	f := isolated(t)
+	st := f.json("status")
+	if st["enabled"] != false || st["source"] != "default" || st["in_repo"] != false {
+		t.Fatalf("initial outside status: %v", st)
+	}
+	f.run(1, "enable")
+	f.run(1, "disable")
+
+	en := f.json("enable", "--global")
+	if en["scope"] != "global" || en["enabled"] != true {
+		t.Fatalf("enable --global: %v", en)
+	}
+	st = f.json("status")
+	if st["enabled"] != true || st["source"] != "global" || st["in_repo"] != false {
+		t.Fatalf("outside enabled status: %v", st)
+	}
+
+	f.repo()
+	st = f.json("status")
+	if st["enabled"] != true || st["source"] != "global" || st["in_repo"] != true || st["hooks_installed"] != false {
+		t.Fatalf("uninitialized repo status: %v", st)
+	}
+
+	file := filepath.Join(f.dir, "app.go")
+	if err := os.WriteFile(file, []byte("package main\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.git("add", "app.go")
+	f.git("commit", "-m", "base")
+	if err := os.WriteFile(file, []byte("package main\nfunc main() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{"file_path": "app.go", "model": "gpt-5.4", "workspace_roots": []string{f.dir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.app.WithStdin(bytes.NewReader(payload))
+	if got := f.run(0, "record", "--adapter", "cursor"); got != "{}\n" || f.diag.Len() != 0 {
+		t.Fatalf("auto-hook record: out=%q diag=%q", got, f.diag.String())
+	}
+	for _, name := range []string{"post-commit", "post-rewrite", "pre-push"} {
+		data, err := os.ReadFile(filepath.Join(f.dir, ".git", "hooks", name))
+		if err != nil || !strings.Contains(string(data), "lamel hook") {
+			t.Fatalf("missing auto-installed hook %s: %v", name, err)
+		}
+	}
+	st = f.json("status")
+	if st["hooks_installed"] != true {
+		t.Fatalf("expected hooks_installed=true: %v", st)
+	}
+	f.git("add", "app.go")
+	f.git("commit", "-m", "ai change")
+	f.run(0, "hook", "post-commit")
+	if got := f.run(0, "blame", "app.go"); !strings.Contains(got, "ai:cursor/gpt-5.4") {
+		t.Fatalf("blame after auto-hook: %s", got)
+	}
+
+	dis := f.json("disable")
+	if dis["scope"] != "local" || dis["enabled"] != false {
+		t.Fatalf("local disable: %v", dis)
+	}
+	st = f.json("status")
+	if st["enabled"] != false || st["source"] != "local" {
+		t.Fatalf("local disabled status: %v", st)
+	}
+	if err := os.WriteFile(file, []byte("package main\nfunc main() {}\n// ignored\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.app.WithStdin(bytes.NewReader(payload))
+	f.run(0, "record", "--adapter", "cursor")
+	if _, err := os.Stat(filepath.Join(f.dir, ".git", "lamel", "files")); !os.IsNotExist(err) {
+		entries, _ := os.ReadDir(filepath.Join(f.dir, ".git", "lamel", "files"))
+		if len(entries) > 0 {
+			t.Fatalf("locally disabled repo should not record files: %v", entries)
+		}
+	}
+
+	customDir := t.TempDir()
+	f.dir = customDir
+	f.app.WithWorkDir(customDir)
+	f.repo()
+	husky := filepath.Join(customDir, ".husky")
+	if err := os.MkdirAll(husky, 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.git("config", "core.hooksPath", ".husky")
+	customFile := filepath.Join(customDir, "main.go")
+	if err := os.WriteFile(customFile, []byte("package main\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.git("add", "main.go")
+	f.git("commit", "-m", "base")
+	if err := os.WriteFile(customFile, []byte("package main\nvar x = 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	customPayload, err := json.Marshal(map[string]any{"file_path": "main.go", "model": "gpt-5.4", "workspace_roots": []string{customDir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.app.WithStdin(bytes.NewReader(customPayload))
+	if got := f.run(0, "record", "--adapter", "cursor"); got != "{}\n" {
+		t.Fatalf("custom hooksPath record: %q", got)
+	}
+	if !strings.Contains(f.diag.String(), "core.hooksPath") {
+		t.Fatalf("expected custom hooksPath warning once, got %q", f.diag.String())
+	}
+	if _, err := os.Stat(filepath.Join(husky, "post-commit")); !os.IsNotExist(err) {
+		t.Fatalf("custom hooksPath should remain untouched: %v", err)
+	}
+	f.app.WithStdin(bytes.NewReader(customPayload))
+	f.run(0, "record", "--adapter", "cursor")
+	if strings.Contains(f.diag.String(), "core.hooksPath") {
+		t.Fatalf("custom hooksPath warning should not repeat, got %q", f.diag.String())
+	}
+
+	disGlobal := f.json("disable", "--global")
+	if disGlobal["scope"] != "global" || disGlobal["enabled"] != false {
+		t.Fatalf("disable --global: %v", disGlobal)
+	}
+	freshDir := t.TempDir()
+	f.dir = freshDir
+	f.app.WithWorkDir(freshDir)
+	f.repo()
+	st = f.json("status")
+	if st["enabled"] != false || st["source"] != "global" {
+		t.Fatalf("fresh repo after global disable: %v", st)
+	}
+	enLocal := f.json("enable")
+	if enLocal["scope"] != "local" || enLocal["enabled"] != true {
+		t.Fatalf("local enable: %v", enLocal)
+	}
+	st = f.json("status")
+	if st["enabled"] != true || st["source"] != "local" || st["hooks_installed"] != true {
+		t.Fatalf("fresh repo after local enable: %v", st)
+	}
+}

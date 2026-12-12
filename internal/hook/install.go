@@ -31,6 +31,89 @@ func (m *Manager) Install(ctx context.Context, bin string) ([]InstallResult, err
 	return results, nil
 }
 
+func (m *Manager) Status(ctx context.Context) (bool, string, bool, error) {
+	dir, custom, err := m.resolveHooksDir(ctx)
+	if err != nil {
+		return false, "", false, err
+	}
+	return allHooksInstalled(dir), dir, custom, nil
+}
+
+func (m *Manager) EnsureDefaultHooks(ctx context.Context, bin string) (AutoInstallResult, error) {
+	dir, custom, err := m.resolveHooksDir(ctx)
+	if err != nil {
+		return AutoInstallResult{}, err
+	}
+	if allHooksInstalled(dir) {
+		return AutoInstallResult{HooksDir: dir, Installed: true, Custom: custom}, nil
+	}
+	if custom {
+		return AutoInstallResult{HooksDir: dir, Installed: false, Skipped: true, Custom: true}, nil
+	}
+	results, err := m.Install(ctx, bin)
+	if err != nil {
+		return AutoInstallResult{HooksDir: dir, Custom: custom, Results: results}, err
+	}
+	return AutoInstallResult{HooksDir: dir, Installed: true, Custom: custom, Results: results}, nil
+}
+
+func (m *Manager) resolveHooksDir(ctx context.Context) (string, bool, error) {
+	path, set, err := m.repo.ConfigGetPath(ctx, "core.hooksPath")
+	if err != nil {
+		return "", false, err
+	}
+	common, err := m.repo.CommonGitDir(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	if !set {
+		return filepath.Join(common, "hooks"), false, nil
+	}
+	var dir string
+	if filepath.IsAbs(path) {
+		dir = filepath.Clean(path)
+	} else {
+		root, err := m.repo.TopLevel(ctx)
+		if err != nil {
+			return "", false, err
+		}
+		dir = filepath.Join(root, path)
+	}
+	return dir, !isWithinDir(common, dir), nil
+}
+
+func isWithinDir(parent, target string) bool {
+	p, err := filepath.Abs(parent)
+	if err != nil {
+		return false
+	}
+	t, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	if rp, err := filepath.EvalSymlinks(p); err == nil {
+		p = rp
+	}
+	if rt, err := filepath.EvalSymlinks(t); err == nil {
+		t = rt
+	}
+	rel, err := filepath.Rel(p, t)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func allHooksInstalled(dir string) bool {
+	for _, name := range []string{HookPostCommit, HookPostRewrite, HookPrePush} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || !strings.Contains(string(data), BlockStart) {
+			return false
+		}
+	}
+	return true
+}
+
 func installHook(path, name, bin string) (string, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {

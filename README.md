@@ -196,14 +196,23 @@ lamel setup
 lamel setup --agent claude-code,codex-cli,opencode
 ```
 
-### 2. Enable `lamel` in a Git repository
+### 2. Enable `lamel` in a Git repository (or globally by default)
 
 ```bash
+# Enable in the current repository
 cd /path/to/your-repo
 lamel init
+
+# Or enable by default for all Git repositories on this machine
+lamel enable --global
+
+# Opt out (or re-enable) a specific repository, or inspect status
+lamel disable
+lamel enable
+lamel status
 ```
 
-`lamel init` enables tracking (`git config lamel.enabled true`), configures `remote.origin.fetch` refspecs for `refs/notes/lamel` and `refs/notes/lamel-config`, and non-destructively chains `post-commit`, `post-rewrite`, and `pre-push` hooks (preserving existing hooks, `core.hooksPath`, Husky, or Lefthook).
+`lamel init` enables tracking (`git config lamel.enabled true`), configures `remote.origin.fetch` refspecs for `refs/notes/lamel` and `refs/notes/lamel-config`, and non-destructively chains `post-commit`, `post-rewrite`, and `pre-push` hooks (preserving existing hooks, `core.hooksPath`, Husky, or Lefthook). When `lamel enable --global` is set, `lamel record` automatically chains default `.git/hooks` on first edit in uninitialized repositories (skipping custom worktree `core.hooksPath` such as `.husky` with a one-time notice).
 
 ### 3. Code, commit normally, and inspect provenance
 

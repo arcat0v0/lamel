@@ -7,12 +7,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/arcat0v0/lamel/internal/adapter"
 	"github.com/arcat0v0/lamel/internal/attribution"
 	"github.com/arcat0v0/lamel/internal/config"
 	"github.com/arcat0v0/lamel/internal/gitcli"
+	"github.com/arcat0v0/lamel/internal/hook"
 	"github.com/arcat0v0/lamel/internal/worktree"
 )
 
@@ -122,6 +124,7 @@ func (a *App) recordFile(ctx context.Context, event *adapter.CheckpointEvent, fi
 			if err != nil || !enabled {
 				return err
 			}
+			a.ensureAutoHooks(ctx, r)
 		}
 		tracker := worktree.NewTracker(r)
 		if manual {
@@ -172,6 +175,7 @@ func (a *App) recordWorkspace(ctx context.Context, event *adapter.CheckpointEven
 		if err != nil || !enabled {
 			return err
 		}
+		a.ensureAutoHooks(ctx, r)
 		tracker := worktree.NewTracker(r)
 		if event.Phase == adapter.PhasePre {
 			return tracker.RecordWorkspacePre(ctx, callKey)
@@ -180,4 +184,26 @@ func (a *App) recordWorkspace(ctx context.Context, event *adapter.CheckpointEven
 		return err
 	}
 	return nil
+}
+
+func (a *App) ensureAutoHooks(ctx context.Context, r *gitcli.Repo) {
+	res, err := hook.NewManager(r, nil, nil, nil, nil).EnsureDefaultHooks(ctx, a.executable)
+	if err != nil {
+		fmt.Fprintln(a.stderr, "lamel: warning:", err)
+		return
+	}
+	if !res.Skipped || !res.Custom {
+		return
+	}
+	gitDir, err := r.GitDir(ctx)
+	if err != nil {
+		return
+	}
+	marker := filepath.Join(gitDir, "lamel", "hooks-warned")
+	if prev, err := os.ReadFile(marker); err == nil && strings.TrimSpace(string(prev)) == res.HooksDir {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(marker), 0755)
+	_ = os.WriteFile(marker, []byte(res.HooksDir+"\n"), 0600)
+	fmt.Fprintf(a.stderr, "lamel: warning: skipping auto-install of Git hooks because core.hooksPath is set to %q; run \"lamel init\" to chain hooks\n", res.HooksDir)
 }

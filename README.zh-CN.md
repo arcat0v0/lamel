@@ -196,14 +196,23 @@ lamel setup
 lamel setup --agent claude-code,codex-cli,opencode
 ```
 
-### 2. 在 Git 仓库中启用 `lamel`
+### 2. 在 Git 仓库中启用 `lamel`（或设为本机全局默认开启）
 
 ```bash
+# 在当前仓库启用
 cd /path/to/your-repo
 lamel init
+
+# 或为本机所有 Git 仓库默认开启记录
+lamel enable --global
+
+# 单独关闭/重新开启某个仓库，或查看当前生效状态
+lamel disable
+lamel enable
+lamel status
 ```
 
-`lamel init` 会启用归属追踪（`git config lamel.enabled true`），为 `refs/notes/lamel` 和 `refs/notes/lamel-config` 配置 `remote.origin.fetch` refspec，并以非破坏方式链式挂载 `post-commit`、`post-rewrite` 与 `pre-push` Hook（保留已有 Hook、`core.hooksPath`、Husky 或 Lefthook 配置）。
+`lamel init` 会启用归属追踪（`git config lamel.enabled true`），为 `refs/notes/lamel` 和 `refs/notes/lamel-config` 配置 `remote.origin.fetch` refspec，并以非破坏方式链式挂载 `post-commit`、`post-rewrite` 与 `pre-push` Hook（保留已有 Hook、`core.hooksPath`、Husky 或 Lefthook 配置）。开启 `lamel enable --global` 后，尚未执行过 `lamel init` 的仓库会在首次 `lamel record` 时自动补齐默认 `.git/hooks`（若仓库自定义了工作区内的 `core.hooksPath` 如 `.husky`，则不会擅自改动并给出一次性提示）。
 
 ### 3. 正常编码提交并查看归属溯源
 

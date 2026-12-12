@@ -249,3 +249,57 @@ func TestRewriteDiagnostics(t *testing.T) {
 		t.Fatal(out.String())
 	}
 }
+
+func TestEnsureDefaultHooks(t *testing.T) {
+	_, m := repository(t)
+	ctx := t.Context()
+
+	installed, _, custom, err := m.Status(ctx)
+	check(t, err)
+	if installed || custom {
+		t.Fatalf("initial status: installed=%v custom=%v", installed, custom)
+	}
+
+	res, err := m.EnsureDefaultHooks(ctx, "lamel")
+	check(t, err)
+	if !res.Installed || res.Skipped || res.Custom || len(res.Results) != 3 {
+		t.Fatalf("first auto-install: %+v", res)
+	}
+
+	res, err = m.EnsureDefaultHooks(ctx, "lamel")
+	check(t, err)
+	if !res.Installed || res.Skipped || len(res.Results) != 0 {
+		t.Fatalf("second auto-install should be no-op: %+v", res)
+	}
+
+	installed, _, custom, err = m.Status(ctx)
+	check(t, err)
+	if !installed || custom {
+		t.Fatalf("installed status: installed=%v custom=%v", installed, custom)
+	}
+
+	customRepo, customMgr := repository(t)
+	huskyDir := filepath.Join(customRepo.Dir(), ".husky")
+	check(t, os.MkdirAll(huskyDir, 0755))
+	git(t, customRepo.Dir(), "config", "core.hooksPath", ".husky")
+
+	res, err = customMgr.EnsureDefaultHooks(ctx, "lamel")
+	check(t, err)
+	if res.Installed || !res.Skipped || !res.Custom {
+		t.Fatalf("custom hooksPath should be skipped: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(huskyDir, HookPostCommit)); !os.IsNotExist(err) {
+		t.Fatalf("custom hooksPath should not be modified: %v", err)
+	}
+	if status := git(t, customRepo.Dir(), "status", "--porcelain"); status != "" {
+		t.Fatalf("working tree should stay clean, got %q", status)
+	}
+
+	_, err = customMgr.Install(ctx, "lamel")
+	check(t, err)
+	res, err = customMgr.EnsureDefaultHooks(ctx, "lamel")
+	check(t, err)
+	if !res.Installed || res.Skipped || !res.Custom {
+		t.Fatalf("already-installed custom hooksPath should report installed: %+v", res)
+	}
+}

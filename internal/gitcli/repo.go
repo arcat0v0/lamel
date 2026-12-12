@@ -195,6 +195,14 @@ func (r *Repo) ConfigGet(ctx context.Context, key string) (string, bool, error) 
 	return r.configValue(ctx, "--get", key)
 }
 
+func (r *Repo) ConfigGetGlobal(ctx context.Context, key string) (string, bool, error) {
+	return r.configValue(ctx, "--global", "--get", key)
+}
+
+func (r *Repo) ConfigGetLocal(ctx context.Context, key string) (string, bool, error) {
+	return r.configValue(ctx, "--local", "--get", key)
+}
+
 func (r *Repo) ConfigGetPath(ctx context.Context, key string) (string, bool, error) {
 	return r.configValue(ctx, "--path", "--get", key)
 }
@@ -205,6 +213,10 @@ func (r *Repo) ConfigGetAll(ctx context.Context, key string) ([]string, error) {
 
 func (r *Repo) ConfigSet(ctx context.Context, key, value string) error {
 	return r.command(ctx, "config", "--local", "--replace-all", key, value)
+}
+
+func (r *Repo) ConfigSetGlobal(ctx context.Context, key, value string) error {
+	return r.command(ctx, "config", "--global", "--replace-all", key, value)
 }
 
 func (r *Repo) ConfigAdd(ctx context.Context, key, value string) error {

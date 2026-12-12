@@ -28,6 +28,14 @@ type InstallResult struct {
 	Action string `json:"action"`
 }
 
+type AutoInstallResult struct {
+	HooksDir  string          `json:"hooks_dir"`
+	Installed bool            `json:"installed"`
+	Skipped   bool            `json:"skipped"`
+	Custom    bool            `json:"custom"`
+	Results   []InstallResult `json:"results,omitempty"`
+}
+
 type Manager struct {
 	repo    *gitcli.Repo
 	cfg     *config.Store
